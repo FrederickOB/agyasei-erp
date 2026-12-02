@@ -25,8 +25,11 @@
  */
 import { column, PowerSyncDatabase, Schema, Table } from '@powersync/web';
 import type { ColumnsType, PowerSyncBackendConnector } from '@powersync/web';
-import { DataBus, type DbExecutor, type DbRow, type LocalDb, type SqlValue } from './db';
+import { DataBus, trackCommittedWrites, type DbExecutor, type DbRow, type LocalDb, type SqlValue } from './db';
+import { pulseAtDayBoundaries } from './day-boundary';
 import { LOCAL_TABLES, type LocalTableDef } from './schema';
+import { normaliseTableName } from './sql-tables';
+import { mayCarryUploadWork } from './sync/upload-work';
 import { discardStrayCrud, holdsUnsyncedSeedRows } from './sync/crud-guard';
 import { CredentialCache } from './sync/credentials';
 import { SyncRuntime } from './sync/runtime';
@@ -41,7 +44,12 @@ function toPowerSyncTable(def: LocalTableDef): Table {
   for (const c of def.columns) {
     columns[c.name] = c.type === 'integer' ? column.integer : column.text;
   }
-  return new Table(columns, { localOnly: def.localOnly });
+  // The same lookups the test DDL indexes (schema.ts, LocalIndexDef). PowerSync
+  // builds each over the JSON expression its view reads, so a query through
+  // the view uses it; UNIQUE is the test DDL's alone.
+  const indexes: Record<string, string[]> = {};
+  for (const index of def.indexes ?? []) indexes[index.name] = [...index.columns];
+  return new Table(columns, { localOnly: def.localOnly, indexes });
 }
 
 export function buildPowerSyncSchema(): Schema {
@@ -214,15 +222,27 @@ export async function openLocalDb(): Promise<LocalDb> {
     },
   });
 
-  const root = wrapExecutor(ps);
+  const plain = wrapExecutor(ps);
+  // Every committed write tells the change bus which tables it touched, so a
+  // live read re-runs only when something it read changed (db.ts).
+  const root = trackCommittedWrites(
+    {
+      execute: plain.execute,
+      getAll: plain.getAll,
+      async writeTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
+        return ps.writeTransaction(async (tx) => fn(wrapExecutor(tx)));
+      },
+    },
+    changes,
+  );
   const base: Omit<LocalDb, 'sync'> = {
     execute: root.execute,
     getAll: root.getAll,
-    async writeTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
-      return ps.writeTransaction(async (tx) => fn(wrapExecutor(tx)));
-    },
+    writeTransaction: root.writeTransaction,
     changes,
   };
+  // Reads that depend on the trading day re-run when it turns (day-boundary.ts).
+  pulseAtDayBoundaries(changes);
 
   const env = readSyncEnv();
   if (env === null) {
@@ -266,11 +286,16 @@ export async function openLocalDb(): Promise<LocalDb> {
   // drain's ack writes re-notify the bus, which re-triggers the runtime that
   // just wrote them; the loop converges (a drain with nothing to do is a
   // no-op) but there is no reason to spin it.
+  //
+  // And it says WHICH tables arrived — PowerSync names its backing tables
+  // (`ps_data__price_list_item`), normalised here to the views every query
+  // reads — so a stock snapshot landing does not re-run the till, the cart or
+  // the credit book; only the reads of what arrived.
   const syncedTables = LOCAL_TABLES.filter((t) => !t.localOnly).map((t) => t.name);
   ps.onChange(
     {
-      onChange: () => {
-        changes.notify();
+      onChange: (event) => {
+        changes.notify(event.changedTables.map(normaliseTableName));
       },
     },
     { tables: syncedTables },
@@ -353,7 +378,15 @@ export async function openLocalDb(): Promise<LocalDb> {
       }
       return report;
     },
-    subscribeChanges: (listener) => changes.subscribe(listener),
+    // A tap on a product is not upload work. Only a change that could create
+    // some (the outbox) or let a refused op through (anything downloaded) —
+    // or one that cannot say what it touched — wakes the drain; it used to
+    // wake on every cart edit and, with an op deferred by the server, re-send
+    // it each time.
+    subscribeChanges: (listener) =>
+      changes.subscribe((changed) => {
+        if (mayCarryUploadWork(changed)) listener();
+      }),
   });
 
   const db: LocalDb = { ...base, sync: runtime };

@@ -21,7 +21,7 @@
  * chips stay where the hand left them, so changing department halfway down a
  * long list is one tap rather than a scroll back to the top.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { lineNetMinor } from '@erp/money';
 import { searchProducts } from '../../lib/search';
 import { formatQtyScaled, oneWholeUnit } from '../../lib/quantity';
@@ -37,6 +37,8 @@ const ADDED_MS = 700;
 const MAX_CHIPS = 8;
 /** How many colours the category key cycles through (app.css `.cat-0` …). */
 const CATEGORY_SWATCHES = 8;
+/** "Not read yet" as one object, so the memos below do not recompute per render. */
+const NO_PRODUCTS: readonly ProductWithPrice[] = [];
 
 /** What is already in the sale, per product — the badge on its card. */
 export interface InCart {
@@ -89,6 +91,70 @@ function swatchesOf(products: readonly ProductWithPrice[]): ReadonlyMap<string, 
   return new Map(names.map((name, i) => [name, i % CATEGORY_SWATCHES]));
 }
 
+/**
+ * One tile, memoised. A 219-line catalogue used to re-render every tile on
+ * every keystroke in the search box and every change to the sale — each one
+ * splitting its name for initials and pricing its unit — on the tablet the
+ * performance budget is set against. Every prop here is a primitive or a
+ * reference that stays the same while its value does (the live catalogue
+ * keeps unchanged rows' identity, data/structural-share.ts), so a tile
+ * re-renders only when what it shows changed.
+ */
+const ProductCard = memo(function ProductCard({
+  product: p,
+  swatch,
+  heldQtyScaled,
+  heldQtyScale,
+  heldUomLabel,
+  added,
+  onPick,
+}: {
+  readonly product: ProductWithPrice;
+  readonly swatch: string;
+  /** Quantity of this product already in the sale; null when there is none. */
+  readonly heldQtyScaled: bigint | null;
+  readonly heldQtyScale: number;
+  readonly heldUomLabel: string;
+  readonly added: boolean;
+  readonly onPick: (product: ProductWithPrice) => void;
+}): ReactNode {
+  return (
+    <li>
+      <button
+        type="button"
+        className={`product-card pressable ${swatch}${heldQtyScaled === null ? '' : ' in-cart'}`}
+        onClick={() => onPick(p)}
+      >
+        <span className="product-top" aria-hidden="true">
+          <span className="product-mono">{initialsOf(p.name)}</span>
+          {heldQtyScaled === null ? null : (
+            // Keyed by the quantity, so each change replays the bump.
+            <span className="product-qty tabular" key={heldQtyScaled.toString()}>
+              ×{formatQtyScaled(heldQtyScaled, heldQtyScale)}
+            </span>
+          )}
+        </span>
+        <span className="product-name">{p.name}</span>
+        <span className="product-foot">
+          <Money amount={unitPriceMinor(p)} className="money product-price" />
+          <span className="product-unit">/ {p.uomLabel}</span>
+        </span>
+        {heldQtyScaled === null ? null : (
+          <span className="visually-hidden">
+            {`, ${formatQtyScaled(heldQtyScaled, heldQtyScale)} ${heldUomLabel} in the sale`}
+          </span>
+        )}
+        {added ? (
+          <span className="product-added" aria-hidden="true">
+            <Icon name="check" size={22} />
+            Added
+          </span>
+        ) : null}
+      </button>
+    </li>
+  );
+});
+
 export function ProductSearch({
   products,
   onAdd,
@@ -125,7 +191,7 @@ export function ProductSearch({
     scrollRef.current?.scrollTo?.({ top: 0 });
   }, [category, debounced]);
 
-  const all = products ?? [];
+  const all = products ?? NO_PRODUCTS;
   const categories = useMemo(() => categoriesOf(all), [all]);
   const swatches = useMemo(() => swatchesOf(all), [all]);
   const matched = useMemo(() => {
@@ -135,12 +201,17 @@ export function ProductSearch({
   const searching = debounced.trim().length > 0;
   const results = searching ? matched.slice(0, MAX_SEARCH_RESULTS) : matched;
 
-  const add = (product: ProductWithPrice): void => {
-    onAdd(product);
-    setAddedId(product.id);
-    if (addedTimer.current !== null) clearTimeout(addedTimer.current);
-    addedTimer.current = setTimeout(() => setAddedId(null), ADDED_MS);
-  };
+  // Stable across renders, so a memoised card is not re-rendered just because
+  // its parent was (see ProductCard).
+  const add = useCallback(
+    (product: ProductWithPrice): void => {
+      onAdd(product);
+      setAddedId(product.id);
+      if (addedTimer.current !== null) clearTimeout(addedTimer.current);
+      addedTimer.current = setTimeout(() => setAddedId(null), ADDED_MS);
+    },
+    [onAdd],
+  );
 
   const swatchClass = (name: string | null): string => {
     const i = name === null ? undefined : swatches.get(name);
@@ -220,39 +291,16 @@ export function ProductSearch({
               {results.map((p) => {
                 const held = inCart?.get(p.id);
                 return (
-                  <li key={p.id}>
-                    <button
-                      type="button"
-                      className={`product-card pressable ${swatchClass(p.category)}${held === undefined ? '' : ' in-cart'}`}
-                      onClick={() => add(p)}
-                    >
-                      <span className="product-top" aria-hidden="true">
-                        <span className="product-mono">{initialsOf(p.name)}</span>
-                        {held === undefined ? null : (
-                          // Keyed by the quantity, so each change replays the bump.
-                          <span className="product-qty tabular" key={held.qtyScaled.toString()}>
-                            ×{formatQtyScaled(held.qtyScaled, held.qtyScale)}
-                          </span>
-                        )}
-                      </span>
-                      <span className="product-name">{p.name}</span>
-                      <span className="product-foot">
-                        <Money amount={unitPriceMinor(p)} className="money product-price" />
-                        <span className="product-unit">/ {p.uomLabel}</span>
-                      </span>
-                      {held === undefined ? null : (
-                        <span className="visually-hidden">
-                          {`, ${formatQtyScaled(held.qtyScaled, held.qtyScale)} ${held.uomLabel} in the sale`}
-                        </span>
-                      )}
-                      {addedId === p.id ? (
-                        <span className="product-added" aria-hidden="true">
-                          <Icon name="check" size={22} />
-                          Added
-                        </span>
-                      ) : null}
-                    </button>
-                  </li>
+                  <ProductCard
+                    key={p.id}
+                    product={p}
+                    swatch={swatchClass(p.category)}
+                    heldQtyScaled={held?.qtyScaled ?? null}
+                    heldQtyScale={held?.qtyScale ?? 0}
+                    heldUomLabel={held?.uomLabel ?? ''}
+                    added={addedId === p.id}
+                    onPick={add}
+                  />
                 );
               })}
             </ul>

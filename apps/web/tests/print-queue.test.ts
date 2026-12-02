@@ -366,6 +366,24 @@ describe('retry and reprint', () => {
     expect(ble.calls).toHaveLength(2);
   });
 
+  it('a screen hears that a print has stopped: the last thing announced is "not printing"', async () => {
+    // The receipt screen renders `isPrinting` alongside the queue row. If the
+    // last announcement still saw the sale printing, the screen would sit on
+    // "Sending to the printer…" after the slip came out.
+    const db = openTestDb();
+    const { saleId, cart } = await ringSale(db);
+    const ble = fake('ble-escpos');
+    const svc = services(db, ble);
+    await usable(db, svc);
+    await svc.afterSale(saleId, cart, TEST_CURRENCY);
+    const heard: boolean[] = [];
+    svc.subscribe(() => heard.push(svc.isPrinting(saleId)));
+    await svc.print(saleId);
+    await vi.advanceTimersByTimeAsync(0); // and everything already queued behind it
+    expect(heard).toContain(true);
+    expect(heard.at(-1)).toBe(false);
+  });
+
   it('re-renders cached bytes for a changed paper width instead of sending the wrong width', async () => {
     const db = openTestDb();
     const { saleId, cart } = await ringSale(db);

@@ -40,7 +40,32 @@ export function matchesSearch(query: string, item: Searchable): boolean {
   );
 }
 
-/** Filter a loaded catalogue. Empty query returns everything (the quick grid). */
+/**
+ * Each item's searchable fields, normalised once per item rather than once per
+ * item per search. Keyed weakly by the item object, which the live catalogue
+ * keeps stable while its row is unchanged (data/structural-share.ts); a
+ * changed row is a new object and is normalised afresh.
+ */
+const normalisedFields = new WeakMap<Searchable, readonly string[]>();
+
+function fieldsOf(item: Searchable): readonly string[] {
+  let fields = normalisedFields.get(item);
+  if (fields === undefined) {
+    fields = [item.name, item.code, item.aliases, item.category]
+      .filter((f): f is string => f !== null)
+      .map(normalizeForSearch);
+    normalisedFields.set(item, fields);
+  }
+  return fields;
+}
+
+/**
+ * Filter a loaded catalogue. Empty query returns everything (the quick grid).
+ * Exactly `matchesSearch` per item — the query normalised once, the fields
+ * from the cache above.
+ */
 export function searchProducts<T extends Searchable>(items: readonly T[], query: string): T[] {
-  return items.filter((p) => matchesSearch(query, p));
+  const q = normalizeForSearch(query);
+  if (q.length === 0) return items.slice();
+  return items.filter((p) => fieldsOf(p).some((field) => field.includes(q)));
 }

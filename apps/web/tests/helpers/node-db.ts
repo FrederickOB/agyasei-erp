@@ -8,7 +8,14 @@
  * roll back BOTH the outbox insert and the cart clear.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { DataBus, type DbExecutor, type DbRow, type LocalDb, type SqlValue } from '../../src/data/db';
+import {
+  DataBus,
+  trackCommittedWrites,
+  type DbExecutor,
+  type DbRow,
+  type LocalDb,
+  type SqlValue,
+} from '../../src/data/db';
 import { localSchemaDdl } from '../../src/data/schema';
 
 export interface TestDbOptions {
@@ -36,20 +43,28 @@ export function openTestDb(options: TestDbOptions = {}): LocalDb {
     },
   };
 
-  return {
-    execute: executor.execute,
-    getAll: executor.getAll,
-    async writeTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
-      raw.exec('BEGIN IMMEDIATE');
-      try {
-        const result = await fn(executor);
-        raw.exec('COMMIT');
-        return result;
-      } catch (err) {
-        raw.exec('ROLLBACK');
-        throw err;
-      }
+  // The same committed-write tracking the device wraps its database in
+  // (powersync.ts), so every UI test here runs on the narrow, per-table
+  // re-runs the device performs — a screen that would go stale on the device
+  // goes stale in its test.
+  const changes = new DataBus();
+  const tracked = trackCommittedWrites(
+    {
+      execute: executor.execute,
+      getAll: executor.getAll,
+      async writeTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
+        raw.exec('BEGIN IMMEDIATE');
+        try {
+          const result = await fn(executor);
+          raw.exec('COMMIT');
+          return result;
+        } catch (err) {
+          raw.exec('ROLLBACK');
+          throw err;
+        }
+      },
     },
-    changes: new DataBus(),
-  };
+    changes,
+  );
+  return { ...tracked, changes };
 }

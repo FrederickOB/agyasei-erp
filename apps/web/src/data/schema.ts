@@ -39,14 +39,46 @@ export interface LocalColumnDef {
   readonly type: LocalColumnType;
 }
 
+/**
+ * A lookup the app makes, declared ONCE and built in BOTH places the schema
+ * is: as a PowerSync index on the device (powersync.ts) and as a plain SQLite
+ * index in the test DDL (`localSchemaDdl`).
+ *
+ * This list used to live only in the test DDL. The device therefore had no
+ * secondary index at all, and because PowerSync stores every table as JSON
+ * behind a view, each lookup was a full scan through `json_extract` — the
+ * catalogue join alone re-ran a correlated scan of every price row for every
+ * product, on every tap. The tests could not see it: their tables were
+ * indexed. One definition means the schema the tests time is the device's.
+ */
+export interface LocalIndexDef {
+  /** Unique within its table. */
+  readonly name: string;
+  readonly columns: readonly string[];
+  /**
+   * Enforced in the test DDL only. PowerSync cannot declare a UNIQUE index over
+   * its JSON-backed tables, so on the device this is an ordinary index — and
+   * the AUTHORITATIVE uniqueness is where it always was: the server's
+   * per-tenant keys at ingest (`app.write_log`).
+   */
+  readonly unique?: true;
+}
+
 export interface LocalTableDef {
   readonly name: string;
   readonly localOnly: boolean;
   readonly columns: readonly LocalColumnDef[];
+  /**
+   * Only what a query actually looks up by. Every index is also written on
+   * every downloaded row, so an index nothing reads is pure cost.
+   */
+  readonly indexes?: readonly LocalIndexDef[];
 }
 
 const t = (name: string): LocalColumnDef => ({ name, type: 'text' });
 const i = (name: string): LocalColumnDef => ({ name, type: 'integer' });
+const ix = (name: string, ...columns: string[]): LocalIndexDef => ({ name, columns });
+const unique = (name: string, ...columns: string[]): LocalIndexDef => ({ name, columns, unique: true });
 
 export const LOCAL_TABLES: readonly LocalTableDef[] = [
   // ---- synced shape (read-only on device; hydrated by the sync stream) ----
@@ -147,6 +179,8 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'product_uom',
     localOnly: false,
+    // The catalogue's join from a product to the unit it sells in.
+    indexes: [ix('product', 'product_id')],
     columns: [
       t('tenant_id'),
       t('product_id'),
@@ -182,6 +216,9 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'price_list_item',
     localOnly: false,
+    // The catalogue's price join AND its correlated "which row is in force"
+    // subquery both look up exactly this triple (queries/products.ts).
+    indexes: [ix('product_list_unit', 'product_id', 'price_list_id', 'uom_id')],
     columns: [
       t('tenant_id'),
       t('price_list_id'),
@@ -316,6 +353,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // now fails if a synced table here is not a table the rules can deliver.
     name: 'customer_account',
     localOnly: false,
+    indexes: [ix('customer', 'customer_id')],
     columns: [
       t('tenant_id'),
       t('customer_id'),
@@ -353,6 +391,8 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // Statement lines. DISPLAY ONLY — listed, never totalled (R2).
     name: 'credit_entry',
     localOnly: false,
+    // The credit read path is always "one account" (queries/credit-position.ts).
+    indexes: [ix('account', 'account_id', 'business_date')],
     columns: [
       t('tenant_id'),
       t('account_id'),
@@ -370,6 +410,8 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'credit_position_snapshot',
     localOnly: false,
+    // One row per account.
+    indexes: [unique('account', 'account_id')],
     columns: [
       t('tenant_id'),
       t('account_id'),
@@ -401,6 +443,8 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // no way to recompute this here even if somebody wanted to.
     name: 'credit_position_bucket',
     localOnly: false,
+    // Read in `seq` order — the order the server rendered the bands in.
+    indexes: [unique('account', 'account_id', 'seq')],
     columns: [
       t('tenant_id'),
       t('account_id'),
@@ -421,6 +465,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'credit_allowance',
     localOnly: false,
+    indexes: [unique('scope', 'location_id', 'customer_id')],
     columns: [
       t('tenant_id'),
       t('location_id'),
@@ -462,6 +507,9 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'sale',
     localOnly: false,
+    // A return finds its sale by the write it came from or by the number on
+    // the slip in the customer's hand (queries/returns.ts, printing/sources.ts).
+    indexes: [ix('write', 'write_id'), ix('receipt', 'receipt_no')],
     columns: [
       t('tenant_id'),
       // The idempotency key the sale was recorded under — the SAME value the
@@ -524,6 +572,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // How each sale at this location was paid, as the SERVER recorded it.
     name: 'sale_tender',
     localOnly: false,
+    indexes: [ix('sale', 'sale_id')],
     columns: [
       t('tenant_id'),
       t('sale_id'),
@@ -546,6 +595,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'sale_return',
     localOnly: false,
+    indexes: [ix('original_sale', 'original_sale_id')],
     columns: [
       t('tenant_id'),
       t('kind'), // 'VOID' | 'RETURN' — platform enum
@@ -571,6 +621,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'sale_return_line',
     localOnly: false,
+    indexes: [ix('return', 'return_id')],
     columns: [
       t('tenant_id'),
       t('return_id'),
@@ -614,6 +665,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'sale_return_refund',
     localOnly: false,
+    indexes: [ix('return', 'return_id')],
     columns: [
       t('tenant_id'),
       t('return_id'),
@@ -633,6 +685,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'sale_line',
     localOnly: false,
+    indexes: [ix('sale', 'sale_id')],
     columns: [
       t('tenant_id'),
       t('sale_id'),
@@ -659,6 +712,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'sale_tax_line',
     localOnly: false,
+    indexes: [ix('sale', 'sale_id')],
     columns: [
       t('tenant_id'),
       t('sale_id'),
@@ -682,6 +736,9 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'local_config',
     localOnly: true,
+    // Read by key from inside most other reads (the device's location and
+    // price list), so it is on the path of nearly every query on the device.
+    indexes: [ix('key', 'key')],
     columns: [t('key'), t('value')],
   },
   {
@@ -693,6 +750,8 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // ONLY date a sale is filed under.
     name: 'till_session',
     localOnly: true,
+    // One till per business date per location (08 §8.2a).
+    indexes: [unique('day', 'location_id', 'business_date')],
     columns: [
       t('location_id'),
       t('business_date'),
@@ -711,6 +770,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'cart',
     localOnly: true,
+    indexes: [ix('status', 'status')],
     // id = UUIDv7 = the future sale id = the idempotency key (§8.2).
     // status: 'open' (the one being rung — at most one) or 'parked' (a draft
     // set aside so the next customer can be served). A draft keeps its id, so
@@ -720,6 +780,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'cart_line',
     localOnly: true,
+    indexes: [ix('cart', 'cart_id')],
     columns: [
       t('cart_id'),
       i('seq'),
@@ -734,6 +795,21 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
   {
     name: 'outbox',
     localOnly: true,
+    // The outbox keeps every acked write, so it grows with every sale the till
+    // ever rings, and the PENDING query runs on every change (the status bar's
+    // queue count) and on every drain. `pending` finds the unsent few without
+    // reading the sent many.
+    indexes: [
+      // Local defence in depth; the authoritative uniqueness is app.write_log's
+      // per-tenant key at ingest (architecture ruling: one write registry).
+      unique('idempotency_key', 'idempotency_key'),
+      // The drain's own key: two ops may never share a queue position.
+      unique('queue_seq', 'queue_seq'),
+      ix('pending', 'server_ack_at', 'rejected_at'),
+      ix('kind', 'kind'),
+      ix('till', 'cash_session_id'),
+      ix('receipt', 'receipt_no'),
+    ],
     columns: [
       // id equals idempotency_key; the column is kept explicit because it IS
       // the contract with app.write_log (id is the per-tenant idempotency key).
@@ -803,6 +879,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // never a sale. A reprint after expiry renders from synced rows instead.
     name: 'local_print_queue',
     localOnly: true,
+    indexes: [unique('sale', 'sale_id'), ix('state', 'state')],
     columns: [
       t('sale_id'),
       t('receipt_no'),
@@ -850,6 +927,7 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
     // `sequence.syncBlock` on the server).
     name: 'sequence_block',
     localOnly: true,
+    indexes: [ix('range', 'sequence_key', 'location_id', 'block_start')],
     columns: [
       t('sequence_key'), // 'RECEIPT' | 'INVOICE' | … — pack + tenant data, not an enum
       t('location_id'),
@@ -882,9 +960,8 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
  * Plain-SQLite DDL for the same schema (node test adapter). PowerSync gives
  * every table a TEXT `id` primary key; the DDL mirrors that.
  *
- * The unique index on outbox.idempotency_key is local defence in depth — the
- * AUTHORITATIVE uniqueness is `app.write_log`'s per-tenant primary key at
- * ingest (architecture ruling: one write registry).
+ * Every index declared on a table above is built here exactly as the device
+ * builds it, plus the UNIQUE the device cannot declare (see LocalIndexDef).
  */
 export function localSchemaDdl(): string[] {
   const stmts = LOCAL_TABLES.map((table) => {
@@ -893,13 +970,18 @@ export function localSchemaDdl(): string[] {
       .join(', ');
     return `CREATE TABLE ${table.name} (id TEXT PRIMARY KEY NOT NULL${cols.length > 0 ? ', ' + cols : ''})`;
   });
-  stmts.push('CREATE UNIQUE INDEX idx_outbox_idempotency_key ON outbox (idempotency_key)');
-  stmts.push('CREATE INDEX idx_cart_line_cart ON cart_line (cart_id)');
-  stmts.push('CREATE UNIQUE INDEX idx_print_queue_sale ON local_print_queue (sale_id)');
-  stmts.push('CREATE INDEX idx_outbox_pending ON outbox (created_at)');
-  // The drain's own key. Unique because two ops may never share a queue
-  // position — a duplicate would put the order back where it was.
-  stmts.push('CREATE UNIQUE INDEX idx_outbox_queue_seq ON outbox (queue_seq)');
+  for (const table of LOCAL_TABLES) {
+    for (const index of table.indexes ?? []) {
+      stmts.push(
+        `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX idx_${table.name}_${index.name} ` +
+          `ON ${table.name} (${index.columns.join(', ')})`,
+      );
+    }
+  }
+  // ── CONSTRAINTS ONLY THE TESTS CAN HOLD ──────────────────────────────────
+  // Partial unique indexes: invariants, not lookups, and PowerSync can declare
+  // neither half of one. The device's ordinary indexes above serve the reads.
+  //
   // One live block per (sequence_key, location) on this device: the partial
   // index makes "two open blocks for the same counter" unrepresentable rather
   // than merely unlikely, so a number can never be drawn from a stale block.
@@ -908,31 +990,9 @@ export function localSchemaDdl(): string[] {
        ON sequence_block (sequence_key, location_id)
      WHERE exhausted_at IS NULL`,
   );
-  stmts.push(
-    'CREATE INDEX idx_sequence_block_range ON sequence_block (sequence_key, location_id, block_start)',
-  );
-  // The credit read path is always "one account", so every credit table is
-  // keyed by it. The snapshot is one row per account and the bucket vector is
-  // read in `seq` order, which is the order the server rendered the bands in.
-  stmts.push('CREATE INDEX idx_credit_entry_account ON credit_entry (account_id, business_date)');
-  stmts.push(
-    'CREATE UNIQUE INDEX idx_credit_position_snapshot_account ON credit_position_snapshot (account_id)',
-  );
-  stmts.push(
-    'CREATE UNIQUE INDEX idx_credit_position_bucket_account ON credit_position_bucket (account_id, seq)',
-  );
-  stmts.push('CREATE INDEX idx_customer_account_customer ON customer_account (customer_id)');
-  // One OPEN till on this device at a time, and one till per business date
-  // per location (08 §8.2a) — unrepresentable rather than merely unlikely.
+  // One OPEN till on this device at a time (08 §8.2a).
   stmts.push(
     "CREATE UNIQUE INDEX idx_till_session_open ON till_session (location_id) WHERE status = 'OPEN'",
-  );
-  stmts.push(
-    'CREATE UNIQUE INDEX idx_till_session_day ON till_session (location_id, business_date)',
-  );
-  stmts.push('CREATE INDEX idx_outbox_till ON outbox (cash_session_id)');
-  stmts.push(
-    'CREATE UNIQUE INDEX idx_credit_allowance_scope ON credit_allowance (location_id, customer_id)',
   );
   return stmts;
 }

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { LocalDb } from '../data/db';
+import { touches, type LocalDb } from '../data/db';
 import { readOutboxQueue } from '../data/queries/sales';
 import { CONNECTING_GRACE_MS, SyncStatusMachine, type SyncUiState } from './sync-status';
 
 const TICK_MS = 30_000;
+const OUTBOX: ReadonlySet<string> = new Set(['outbox']);
 
 function browserNetwork(): boolean {
   return typeof navigator !== 'undefined' ? navigator.onLine : false;
@@ -103,7 +104,15 @@ export function useSyncStatus(db: LocalDb): SyncUiState {
       });
     };
     readQueue();
-    cleanups.push(db.changes.subscribe(readQueue));
+    // Only the outbox holds the queue. Re-reading it for every cart tap used to
+    // queue a count behind each one AND re-render the whole app from the root;
+    // the 30-second tick below still re-renders it, and is relied on as the
+    // clock for "x minutes ago" labels across the screens.
+    cleanups.push(
+      db.changes.subscribe((changed) => {
+        if (touches(changed, OUTBOX)) readQueue();
+      }),
+    );
     const interval = setInterval(() => {
       push(machine.apply({ type: 'tick', nowMs: Date.now() }));
     }, TICK_MS);
