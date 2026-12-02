@@ -97,6 +97,23 @@ export async function mintSyncToken(
   return { token, expiresAtS: exp };
 }
 
+/**
+ * The verification key set for a ring, built once per ring rather than on
+ * every request — which re-imported every public key for every API call. A
+ * ring is immutable once built (keys.ts); a rotation is a NEW ring object and
+ * so gets its own entry, and a retired ring is collected with its entry.
+ */
+const keySets = new WeakMap<KeyRing, ReturnType<typeof createLocalJWKSet>>();
+
+function localKeySetOf(ring: KeyRing): ReturnType<typeof createLocalJWKSet> {
+  let set = keySets.get(ring);
+  if (set === undefined) {
+    set = createLocalJWKSet(ring.jwks());
+    keySets.set(ring, set);
+  }
+  return set;
+}
+
 export class TokenRejected extends Error {
   constructor(message: string) {
     super(message);
@@ -117,7 +134,7 @@ export async function verifyAccessToken(
 ): Promise<AccessClaims> {
   let payload: JWTPayload;
   try {
-    const verified = await jwtVerify(token, createLocalJWKSet(ring.jwks()), {
+    const verified = await jwtVerify(token, localKeySetOf(ring), {
       algorithms: [SIGNING_ALG],
       issuer,
       audience: API_AUDIENCE,

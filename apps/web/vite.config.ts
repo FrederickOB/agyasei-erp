@@ -72,6 +72,12 @@ export default defineConfig(({ mode, isPreview }) => {
                 skipWaiting: false,
                 clientsClaim: false,
                 globPatterns: ['**/*.{js,css,html,svg,wasm,woff2}'],
+                // The SQLCipher builds of wa-sqlite (`mc-…`, ≈3.9 MB) are loaded
+                // only when the database is opened with an `encryptionKey`, which
+                // nothing here passes (data/powersync.ts). Precaching them made
+                // every install download them for nothing — over mobile data. If
+                // the local database is ever encrypted, take this line out.
+                globIgnores: ['**/node_modules/**/*', '**/mc-wa-sqlite*'],
                 // The SQLite wasm binary must be part of the atomic precache.
                 maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
                 // The version gate and the sync endpoint are never cached (§8.11).
@@ -120,6 +126,12 @@ export default defineConfig(({ mode, isPreview }) => {
     },
     build: {
       target: 'es2022',
+      // Explicit, though it is Vite's own default — because
+      // vite-plugin-top-level-await decides whether to minify the chunks it
+      // re-prints by reading the RAW user config. Finding no `minify` here, it
+      // re-printed every chunk unminified: the shipped entry was ~1.1 MB of
+      // whitespace-restored code for a tablet to download and parse at boot.
+      minify: 'esbuild',
       sourcemap: true,
       outDir: OUT_DIRS[mode] ?? 'dist',
     },

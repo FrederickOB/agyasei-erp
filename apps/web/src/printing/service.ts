@@ -233,7 +233,15 @@ export class PrintService {
     if (running !== undefined) return running;
     const job = this.enqueueRun(() => this.runOne(saleId));
     this.inflight.set(saleId, job);
-    void job.finally(() => this.inflight.delete(saleId));
+    // `isPrinting` reads this map, so leaving it is announced like any other
+    // change a screen renders from. `runOne` emits in its own `finally`, a step
+    // BEFORE the job leaves the map, so without this the last render could
+    // still see the sale printing — "Sending to the printer…" after it was
+    // sent — until something unrelated re-rendered the screen.
+    void job.finally(() => {
+      this.inflight.delete(saleId);
+      this.emit();
+    });
     return job;
   }
 

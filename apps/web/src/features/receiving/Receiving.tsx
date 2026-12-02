@@ -133,6 +133,9 @@ const EMPTY_OPTIONS: ApiCallOptions = {};
 /** The statuses a receipt may be signed against. The server refuses the rest. */
 const RECEIVABLE = ['APPROVED', 'PARTIALLY_RECEIVED'] as const;
 
+/** One empty map for "not read yet", so it is the same object on every render. */
+const NO_UNITS: ReadonlyMap<string, readonly PurchaseUnit[]> = new Map();
+
 function clockTime(atMs: number): string {
   const d = new Date(atMs);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -1150,7 +1153,26 @@ function ReceivingAt({
   const products = useLiveQuery(db, loadPurchasableProducts, []);
   const receipts = useLiveQuery(db, (d) => recentReceipts(d, 20), []);
   const takeDown = useLiveQuery(db, (d) => readTakeDown(d, locationId), [locationId]);
-  const [units, setUnits] = useState<ReadonlyMap<string, readonly PurchaseUnit[]>>(new Map());
+  // Every buyable unit this device holds, for every product it can buy. A
+  // LOCAL read of synced rows, so it is available in a partition — which is
+  // the whole reason a receipt can be built with the radio off.
+  //
+  // A live read of its own: it re-runs when a unit or its conversion arrives,
+  // and only then. As an effect keyed on `products` it re-ran one query per
+  // product on EVERY change anywhere (the list came back a new array each
+  // time) — and would now miss a unit that changes under an unchanged list.
+  const unitsByProduct = useLiveQuery(
+    db,
+    async (d) => {
+      const list = products ?? [];
+      const all = await Promise.all(list.map((p) => loadPurchaseUnits(d, p.id)));
+      const map = new Map<string, readonly PurchaseUnit[]>();
+      list.forEach((p, i) => map.set(p.id, all[i] ?? []));
+      return map;
+    },
+    [products],
+  );
+  const units = unitsByProduct ?? NO_UNITS;
   const [hlc, setHlc] = useState<ClaimedHlcClock | null>(null);
   const [target, setTarget] = useState<ReceiptTarget | null>(null);
   const [signed, setSigned] = useState<{ lines: number; confirmed: number } | null>(null);
@@ -1171,23 +1193,6 @@ function ReceivingAt({
       alive = false;
     };
   }, [db]);
-
-  // Every buyable unit this device holds, for every product it can buy. A
-  // LOCAL read of synced rows, so it is available in a partition — which is
-  // the whole reason a receipt can be built with the radio off.
-  useEffect(() => {
-    let alive = true;
-    const list = products ?? [];
-    void Promise.all(list.map((p) => loadPurchaseUnits(db, p.id))).then((all) => {
-      if (!alive) return;
-      const map = new Map<string, readonly PurchaseUnit[]>();
-      list.forEach((p, i) => map.set(p.id, all[i] ?? []));
-      setUnits(map);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [db, products]);
 
   const expectedInput = useMemo(
     () => ({ locationIds: [locationId], statuses: [...RECEIVABLE] }),

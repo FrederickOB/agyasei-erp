@@ -274,6 +274,11 @@ export function Counter({
   // The id comparison is what makes this terminate: replacing a cart with one
   // pinned to the SAME list would produce another unsellable cart, and the
   // effect would run again on that one, forever.
+  //
+  // The list this device is provisioned with is a dependency in its own right:
+  // a blocked, empty cart waits for it to CHANGE, which no cart row records.
+  // (It used to be re-checked only because every change re-ran every read.)
+  const provisionedListId = useLiveQuery(db, readActivePriceListId, []);
   useEffect(() => {
     if (cart === undefined || cart === null || !cartBlocked) return;
     if (lines === undefined || lines.length > 0) return;
@@ -282,7 +287,7 @@ export function Counter({
       if (provisioned === cart.priceListId) return;
       await startFreshCart(db, cart.id);
     })();
-  }, [db, cart, cartBlocked, lines]);
+  }, [db, cart, cartBlocked, lines, provisionedListId]);
 
   // A tablet rotated into a wide layout has the cart docked and visible; a
   // sheet left "open" behind it would trap focus in a panel that is no longer

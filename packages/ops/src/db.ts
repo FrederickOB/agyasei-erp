@@ -86,6 +86,16 @@ export function pgPoolConfig(opts: PgConnectOptions): pg.PoolConfig {
     // A connection that cannot be made in 10s is a connection that is not
     // going to be made; fail and let the caller's retry/alert decide.
     connectionTimeoutMillis: 10_000,
+    // KEEP CONNECTIONS WARM BETWEEN REQUESTS. pg's default closes an idle
+    // connection after 10 s, so an office user clicking every half minute paid
+    // a fresh TCP + TLS (verify-full) + SCRAM handshake to the pooler on most
+    // requests — several round trips, and password hashing on a fraction of a
+    // vCPU. Five minutes covers people working; the pool's `error` handler
+    // (pg-runner.ts, ops db.ts) already drops a connection the pooler closes,
+    // and TCP keepalive finds a dead one before a request does.
+    idleTimeoutMillis: 300_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
   };
 }
 
