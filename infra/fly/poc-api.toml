@@ -1,0 +1,93 @@
+# Fly app: the FREE-TIER POC API. docs/poc-runbook.md §5.
+#
+# NOT PRODUCTION. Production is infra/fly/api.toml (api ×2, worker ×1,
+# release_command) and this file changes nothing there. The POC holds DEMO
+# DATA ONLY: the database is Supabase Free, with no point-in-time recovery.
+#
+# Deploy from the REPOSITORY ROOT (the build context is the whole workspace):
+#
+#   fly deploy . --config infra/fly/poc-api.toml --dockerfile infra/docker/api.Dockerfile \
+#     --build-arg ERP_BUILD=$(git rev-parse --short HEAD)
+#
+# Never run `fly launch` here: it generates an npm Dockerfile, and npm cannot
+# read this pnpm workspace's `workspace:*` dependencies.
+#
+# ONE machine runs combined.js — migrate, then the API and the scheduled-job
+# worker side by side (apps/api/src/cli/combined.ts). Its heap caps are sized
+# for 512 MB (api 256 + worker 128 + migrate 128), so the machine is 512 MB;
+# 256 MB would be killed for memory.
+#
+# Cost: shared-cpu-1x at 512 MB is about $3.70/month on Fly's pricing page
+# (2 December 2026: $2.19 for the 256 MB preset, plus extra RAM at $6/GB).
+# The Free plan covers $5 of usage a month; past that Fly bills the rest.
+# Keep this the only running machine on the account.
+#
+# Secrets (fly secrets set …) are listed in docs/poc-runbook.md §5. Nothing in
+# this file is secret.
+
+app = "agyasei-api"
+primary_region = "lhr"           # London — Fly's nearest region to the POC database (Supabase eu-west-1, Ireland, ~10 ms)
+kill_signal = "SIGTERM"
+kill_timeout = "30s"             # > SHUTDOWN_GRACE_MS + 5 s, combined.js's own deadline
+
+[deploy]
+  # Migrations run here first, as in production: a failed migration aborts the
+  # deploy with the old machine still serving. combined.js migrates again on
+  # start, which is a no-op (the migrator holds an advisory lock and skips
+  # applied migrations).
+  release_command = "node dist/bin/migrate.js"
+  strategy = "rolling"           # waits for /readyz before calling the deploy done
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  HOST = "0.0.0.0"
+  TRUST_PROXY = "true"
+  DATABASE_SSL_MODE = "verify-full"
+  LOG_LEVEL = "info"
+  SHUTDOWN_GRACE_MS = "20000"
+  DB_POOL_MAX = "5"              # Supabase Free's pooler has few connections
+  RATE_LIMIT_PATHS = "/sync/token,/auth,/enrol"
+  # The public origin. ERP_TOKEN_ISSUER keeps the trailing slash; ERP_PUBLIC_URL
+  # (the DPoP htu base) does not.
+  ERP_TOKEN_ISSUER = "https://agyasei-api.fly.dev/"
+  ERP_PUBLIC_URL = "https://agyasei-api.fly.dev"
+  # Worker: platform defaults for the §9.4 thresholds (packages/ops/src/config.ts).
+  ALERT_ENVIRONMENT = "poc"
+  TRADING_DAYS = "1-6"
+  TRADING_OPEN = "07:00"
+  TRADING_CLOSE = "19:00"
+  DARK_DEVICE_AFTER_HOURS = "4"
+  EXPECT_LOGICAL_SLOT = "true"
+  # A free database has a small disk. If the sync service goes away (PowerSync
+  # Free removes an instance idle for 7 days) its slot keeps WAL; page at
+  # 256 MB retained, not production's 2 GiB.
+  SLOT_RETAINED_GIB = "0.25"
+
+[processes]
+  app = "node dist/bin/combined.js"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"     # devices sync at any hour; a cold start is a failed sync
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 100
+    hard_limit = 150
+
+  [[http_service.checks]]
+    grace_period = "30s"         # combined.js migrates before the API listens
+    interval = "15s"
+    method = "GET"
+    path = "/readyz"
+    timeout = "5s"
+
+[[vm]]
+  processes = ["app"]
+  size = "shared-cpu-1x"
+  memory = "512mb"

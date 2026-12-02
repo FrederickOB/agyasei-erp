@@ -1,8 +1,9 @@
 # POC runbook — the whole stack on free tiers, with a demo company
 
-**Owner: the founder.** Written 20 November 2026 for a zero-budget proof of concept. Every step
-that needs an account or a password is yours; everything else is in the repository on branch
-`poc/free-tier`.
+**Owner: the founder.** Written 20 November 2026 for a zero-budget proof of concept; the API moved
+from Render to Fly.io on 2 December 2026 (§5). Every step that needs an account or a password is
+yours; everything else is in the repository. Render builds the PWA from `main` (`render.yaml`);
+Fly builds the API from whatever is checked out where you run `fly deploy`.
 
 > **Demo data only.** No free database here has point-in-time recovery, so this environment
 > cannot meet "a sale is never lost" (CLAUDE.md §2.2; 09 §9.5 RPO ≤ 5 min). It must never hold
@@ -12,17 +13,21 @@ that needs an account or a password is yours; everything else is in the reposito
 ## Deviation record (CLAUDE.md §4)
 
 This environment departs from ADR-0003 A2 (Supabase + Fly.io, London) for one reason: there is no
-hosting budget (founder, 20 November 2026), and Fly.io has had no free tier for new accounts since
-October 2024. **The production plan is unchanged** — `docs/production-runbook.md`, `infra/fly/` and
-the self-hosted PowerSync image are untouched and remain the go-live path.
+hosting budget (founder, 20 November 2026). When this was written Fly.io had no free tier for new
+accounts, so the API went to Render. Fly has since added a **Free plan** — $5 of usage a month, card
+required, personal organisations only (fly.io/pricing, read 2 December 2026) — and Render's free
+container was too slow, so the API now runs on Fly. **The production plan is unchanged** —
+`docs/production-runbook.md`, `infra/fly/api.toml`, `infra/fly/powersync.toml`, `infra/fly/web.toml`
+and the self-hosted PowerSync image are untouched and remain the go-live path. The POC's Fly config
+is its own file, `infra/fly/poc-api.toml`.
 
 | Piece                     | Production (ADR-0003 A2)                                 | This POC                                                                     | What is given up                                                                                                     |
 | ------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Postgres                  | Supabase London, Small compute, **PITR**                 | Supabase **Free**                                                            | PITR and backups; 500 MB; pauses after 7 idle days                                                                   |
 | Sync service              | Self-hosted PowerSync on Fly, rules baked into the image | **PowerSync Cloud Free**                                                     | Rules deployed by paste, not by image; 50 concurrent devices; instance removed after 7 days with no device connected |
-| API + worker + migrations | Fly: `api` ×2, `worker` ×1, `release_command`            | **One Render Free container** (`combined.js`)                                | Sleeps after 15 idle min (kept awake by an uptime check); one instance; a worker crash restarts the API too          |
+| API + worker + migrations | Fly: `api` ×2, `worker` ×1, `release_command`            | **One Fly machine** (`combined.js`, shared-cpu-1x, 512 MB), Fly Free plan     | One instance, so a deploy is a short outage; a worker crash restarts the API too; ~$3.70/mo of the free $5           |
 | PWA                       | nginx on Fly                                             | **Render static site**                                                       | `release.json` is a build file, not runtime-set                                                                      |
-| Region                    | London                                                   | Supabase London · Render **Frankfurt** (Render has no London) · PowerSync EU | ~15 ms between API and database                                                                                      |
+| Region                    | London                                                   | Supabase **Ireland** (`eu-west-1`) · Fly **London** (`lhr`) · Render CDN (PWA) · PowerSync EU | ~10 ms API↔database (London is Fly's nearest region to Ireland); production stays London                              |
 | Sign-in                   | Managed OIDC, EU                                         | **Zitadel Cloud Free** (100 daily active users)                              | —                                                                                                                    |
 
 The tenant isolation boundary is the same file in both: `infra/powersync/sync_rules.yaml`, pasted
@@ -32,13 +37,14 @@ whole into PowerSync Cloud, plus the same RLS and the same roles.
 
 ## 0. Before you start
 
-Push the branch so Render can build it: `git push -u origin poc/free-tier`.
+Render builds the PWA from `main`, so what it serves is what has been merged there.
 
 Keep every password, key and connection string in a password manager. None goes into the
 repository, a chat, or a shell history (where a command needs one, it is read with `read -rs`).
 
-The hostnames below assume Render gives you `erp-poc-api.onrender.com` and
-`erp-poc-web.onrender.com`. If it adds a suffix, use what it gives you everywhere.
+The hostnames below: the API is `agyasei-api.fly.dev` (the Fly app's name, fixed in
+`infra/fly/poc-api.toml`); the PWA is `erp-poc-web.onrender.com`. If Render gave the PWA a
+different hostname, use that everywhere instead.
 
 ## 1. Supabase — the database
 
@@ -51,11 +57,21 @@ The hostnames below assume Render gives you `erp-poc-api.onrender.com` and
     block about `powersync_storage` — PowerSync Cloud keeps its own storage.)
 3. **Passwords**, from your Mac — psql hashes them locally, so the plaintext never reaches the server.
 
-   Copy the **Session pooler** host from Supabase's _Connect_ dialog (`aws-…pooler.supabase.com`):
+   Copy the **Session pooler** host from Supabase's _Connect_ dialog (`aws-…pooler.supabase.com`),
+   download the certificate (step 4), then connect as `postgres`:
+
+   ```sh
+   read -rs PGPASSWORD && export PGPASSWORD   # the postgres password; nothing is echoed or saved
+   psql "host=<pooler-host> port=5432 dbname=postgres user=postgres.<ref> sslmode=verify-full sslrootcert=$HOME/erp-poc/supabase-ca.crt"
+   ```
+
+   In psql: `\password erp_api`, `\password erp_jobs`, `\password powersync_repl` — each a new
+   password from `openssl rand -hex 32` (hex, because a base64 password's `/`, `+` and `=` break the
+   connection URL), kept in your password manager and nowhere else. Then `\q` and `unset PGPASSWORD`.
 4. **Database settings → SSL** → download the certificate. Save it outside the repo, e.g.
 
    `~/erp-poc/supabase-ca.crt`.
-5. Your four connection strings (the pooler is IPv4, so Render and your Mac can both reach it):
+5. Your four connection strings (the pooler is IPv4, so Fly and your Mac can both reach it):
 
 | Name                   | User             | Host : port                                       |
 | ---------------------- | ---------------- | ------------------------------------------------- |
@@ -82,7 +98,7 @@ Each is `postgresql://<user>:<password>@<host>:<port>/postgres`, with **no** `ss
    `https://<your-instance-domain>/oauth/v2/keys`: if the active key says `"alg":"ES256"`, you are
     done. If it says `RS256`, either create and activate an **ECDSA P-256 web key** in Zitadel
     (wait 5 minutes after creating it before activating), or — **POC only** — add
-    `OIDC_ID_TOKEN_ALGS=RS256` to the API on Render. That is a deviation from §2.2 and must not
+    `OIDC_ID_TOKEN_ALGS=RS256` to the API's Fly secrets. That is a deviation from §2.2 and must not
     reach production.
 4. **Users →** your user → copy its **User ID**. That is your `sub`, used in step 8.
 
@@ -95,8 +111,8 @@ node infra/scripts/gen-identity-keys.mjs signing-2026-11   # → ERP_SIGNING_JWK
 node infra/scripts/gen-identity-keys.mjs lease-2026-11     # → ERP_LEASE_JWKS
 ```
 
-Each prints one line of JSON — a private key. Paste each straight into Render (step 5) and your
-password manager; don't save it as a file in the repo.
+Each prints one line of JSON — a private key. Put each in your password manager and into the
+API's Fly secrets (step 5); don't save it as a file in the repo.
 
 ## 4. PowerSync — create the instance (connect it later)
 
@@ -104,27 +120,123 @@ Create a project and an instance in an **EU** region. Copy the **instance URL**
 (`https://<id>.powersync.journeyapps.com`) — that is `POWERSYNC_URL` / `VITE_POWERSYNC_URL`. Don't
 connect the database yet: its publication is created by the API's first deploy.
 
-## 5. Render — the API and the app
+## 5. Fly — the API; Render — the app
 
-**New → Blueprint** → connect the GitHub repository → branch `poc/free-tier`. Render reads
-`render.yaml` and asks for each value marked `sync: false`:
+### 5a. The API on Fly
 
-| Service     | Variable                                                    | Value                                                         |
-| ----------- | ----------------------------------------------------------- | ------------------------------------------------------------- |
-| erp-poc-api | `DATABASE_URL`, `MIGRATE_DATABASE_URL`, `JOBS_DATABASE_URL` | step 1.5                                                      |
-|             | `DATABASE_CA_CERT`                                          | the certificate's whole text (Render takes multi-line values) |
-|             | `POWERSYNC_URL`                                             | step 4                                                        |
-|             | `CORS_ORIGINS`                                              | `https://erp-poc-web.onrender.com`                            |
-|             | `ERP_TOKEN_ISSUER`                                          | `https://erp-poc-api.onrender.com/`                           |
-|             | `ERP_PUBLIC_URL`                                            | `https://erp-poc-api.onrender.com` (no trailing slash)        |
-|             | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                        |
-|             | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                        |
-| erp-poc-web | `VITE_API_URL`                                              | `https://erp-poc-api.onrender.com`                            |
-|             | `VITE_POWERSYNC_URL`                                        | step 4                                                        |
+Once, on your Mac: install `flyctl` (`brew install flyctl`), `fly auth login`, and add a card in the
+Fly dashboard — the Free plan requires one. The app `agyasei-api` already exists in your personal
+organisation (`fly apps create agyasei-api` if it ever has to be made again).
 
-The API's first deploy migrates the empty database, converges the grants and creates the
-`powersync` publication; a failed migration fails the deploy before anything serves. **Done when**
-`https://erp-poc-api.onrender.com/readyz` answers `{"ready":true}`.
+**Never run `fly launch` in this repository.** It generates an npm Dockerfile, and npm cannot read
+the pnpm workspace's `workspace:*` dependencies. The image is `infra/docker/api.Dockerfile`; the
+config is `infra/fly/poc-api.toml`.
+
+1. **Secrets.** Write them to a file **outside** the repository, one `NAME=value` per line, then
+   import and delete it:
+
+   ```sh
+   fly secrets import -a agyasei-api < ~/erp-poc/fly-api.env && rm ~/erp-poc/fly-api.env
+   ```
+
+   | Secret                                                      | Value                                                      |
+   | ----------------------------------------------------------- | ---------------------------------------------------------- |
+   | `DATABASE_URL`, `MIGRATE_DATABASE_URL`, `JOBS_DATABASE_URL` | step 1.5                                                   |
+   | `DATABASE_CA_CERT`                                          | **not in this file**: set it from the certificate (below)  |
+   | `POWERSYNC_URL`                                             | step 4                                                     |
+   | `CORS_ORIGINS`                                              | the PWA's origin, e.g. `https://erp-poc-web.onrender.com`  |
+   | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                     |
+   | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                     |
+   | `JOBS_HEARTBEAT_URL`                                        | step 7.2                                                   |
+   | `ALERT_WEBHOOK_URL` _(optional)_                            | step 7.3                                                   |
+
+   `ERP_TOKEN_ISSUER` and `ERP_PUBLIC_URL` are **not** secrets: they are the Fly hostname, set in
+   `poc-api.toml`. Don't also set them as secrets — a secret overrides the file.
+
+   The **certificate** goes in straight from the file you saved in step 1.4, never retyped or
+   escaped by hand. A copy whose `\n` escapes lost their backslashes, were doubled, or kept only
+   the first line fails the release step with `SELF_SIGNED_CERT_IN_CHAIN` (2 December 2026):
+
+   ```sh
+   fly secrets set --stage -a agyasei-api DATABASE_CA_CERT=- < ~/erp-poc/supabase-ca.crt
+   ```
+
+   **Check:** `fly secrets list -a agyasei-api` shows a digest per secret. `MIGRATE_DATABASE_URL`
+   (`postgres.<ref>`) and `JOBS_DATABASE_URL` (`erp_jobs.<ref>`) connect as different users, so
+   their digests must differ; the same digest means the same value was pasted twice.
+
+   **Replacing one address later.** Paste it into `read` — nothing is echoed or saved, stray spaces
+   are trimmed — and check its shape before it is sent. Stray quotes or a pasted `NAME=` fail the
+   worker's start-up check (`must be a postgres:// or postgresql:// URL`) and the machine
+   restart-loops until Fly gives up on its health check (2 December 2026):
+
+   ```sh
+   read -rs U   # paste, Enter
+   case "$U" in
+     postgresql://erp_jobs.*@*) printf '%s' "$U" | fly secrets set --stage -a agyasei-api JOBS_DATABASE_URL=- ;;
+     *) echo "wrong shape: not sent" ;;
+   esac; unset U
+   ```
+
+2. **Deploy from a clean checkout of `main`**, never from a working copy: `fly deploy` builds what
+   is on disk, uncommitted edits included, and `ERP_BUILD` would still name the last commit. A
+   separate worktree keeps your working copy untouched:
+
+   ```sh
+   git fetch origin
+   git worktree add ~/erp-deploy origin/main      # once; later: cd ~/erp-deploy && git checkout --detach origin/main
+   cd ~/erp-deploy
+   fly deploy . --config infra/fly/poc-api.toml --dockerfile infra/docker/api.Dockerfile \
+     --build-arg ERP_BUILD=$(git rev-parse --short HEAD)
+   ```
+
+   Fly builds the image on its own remote builder; Docker isn't needed on your Mac.
+
+   The release step migrates first (on an empty database: creates the schema, converges the grants
+   and creates the `powersync` publication). A failed migration fails the deploy before anything
+   serves. **Done when** `https://agyasei-api.fly.dev/readyz` answers `{"ready":true}`.
+
+3. **Check the machine:** `fly status -a agyasei-api` shows **one** machine, `shared-cpu-1x`,
+   512 MB, in `lhr`. More than one machine costs more than the free $5 — `fly scale count 1` if a
+   deploy ever leaves two.
+
+### 5b. Moving an existing Render API to Fly (once, 2 December 2026)
+
+For a POC that already runs on Render. Both APIs can run against the same database for a while:
+the migrator and every scheduled job hold Postgres advisory locks, so two workers never run the
+same job at once.
+
+1. **Every device synced.** Open the app on each device while online and wait until nothing is
+   waiting to upload.
+2. **Copy the API's variables** from Render (dashboard → `erp-poc-api` → Environment) into the
+   secrets file of §5a.1, **reusing the same `ERP_SIGNING_JWKS` and `ERP_LEASE_JWKS`** so the
+   JWKS PowerSync trusts doesn't change. Leave out `ERP_TOKEN_ISSUER` and `ERP_PUBLIC_URL`, and
+   `DATABASE_CA_CERT`, which goes in from the certificate file (§5a.1).
+3. **Deploy** (§5a.2). The release step finds nothing to migrate. Wait for `/readyz`.
+4. **PowerSync:** change Client auth's JWKS URI to `https://agyasei-api.fly.dev/.well-known/jwks.json`
+   (step 6.2). Same keys, so tokens already issued keep working.
+5. **The PWA:** Render → `erp-poc-web` → Environment → `VITE_API_URL` = `https://agyasei-api.fly.dev`
+   → save and redeploy. Devices pick up the new build on their next load.
+6. **Devices sign in again.** The token issuer changed from Render's hostname to Fly's, so the
+   first request from each device asks for a fresh sign-in.
+7. **Suspend** `erp-poc-api` on Render once every device is on the new build (dashboard → Settings
+   → Suspend). Re-point UptimeRobot (step 7.1) at the Fly `/readyz`.
+8. **Rollback**, if Fly misbehaves: resume `erp-poc-api` on Render, set `VITE_API_URL` back to its
+   Render hostname and redeploy the PWA, and point PowerSync's JWKS URI back. Nothing in the
+   database changes either way.
+9. **After a week** without needing that: delete `erp-poc-api` on Render and remove it from
+   `render.yaml`.
+
+### 5c. The app on Render
+
+**New → Blueprint** → connect the GitHub repository. Render reads `render.yaml` and asks for each
+value marked `sync: false`. Only the static site `erp-poc-web` is used now; skip or suspend
+`erp-poc-api`.
+
+| Variable             | Value                          |
+| -------------------- | ------------------------------ |
+| `VITE_API_URL`       | `https://agyasei-api.fly.dev`  |
+| `VITE_POWERSYNC_URL` | step 4                         |
 
 ## 6. PowerSync — connect, authenticate, deploy the rules (the IPv6 test)
 
@@ -135,7 +247,7 @@ The API's first deploy migrates the empty database, converges the grants and cre
     _If this fails, stop here._ A free Supabase project's direct host is IPv6-only; PowerSync
     publishes an IPv6 range, but its docs don't promise this case. The fallback is a different free
     Postgres reachable over IPv4 — a decision to take together, not to improvise.
-2. **Client auth:** JWKS URI `https://erp-poc-api.onrender.com/.well-known/jwks.json`; audience
+2. **Client auth:** JWKS URI `https://agyasei-api.fly.dev/.well-known/jwks.json`; audience
 
    `erp-sync`. If a "Supabase Auth" option is offered, leave it **off**.
 3. **Sync rules:** paste the **whole** of `infra/powersync/sync_rules.yaml`, validate, deploy. Do not
@@ -146,13 +258,13 @@ The API's first deploy migrates the empty database, converges the grants and cre
 
 ## 7. Keep it awake, and know when it breaks
 
-1. **UptimeRobot** (free): an HTTP monitor on `https://erp-poc-api.onrender.com/readyz` every
+1. **UptimeRobot** (free): an HTTP monitor on `https://agyasei-api.fly.dev/readyz` every
 
-   5 minutes. It keeps the free container from sleeping (it sleeps after 15 idle minutes, and the
-    first request then waits about a minute) and tells you when the API is down.
-2. **healthchecks.io** (free): a check with period 5 min, grace 10 min. Add its ping URL to the API
+   5 minutes. It tells you when the API is down. (On Render it also kept the container awake; the
+    Fly machine never sleeps — `auto_stop_machines = "off"`.)
+2. **healthchecks.io** (free): a check with period 5 min, grace 10 min. Add its ping URL to the API's
 
-   on Render as `JOBS_HEARTBEAT_URL`. It is the only thing that notices if the worker dies.
+   Fly secrets as `JOBS_HEARTBEAT_URL`. It is the only thing that notices if the worker dies.
 3. _Optional:_ a Slack incoming-webhook URL as `ALERT_WEBHOOK_URL` — the alert body's `text` field
 
    is Slack's format.
@@ -201,12 +313,14 @@ disk, and Supabase makes a full database read-only. `ops.sync_health` pages at 2
 (`SLOT_RETAINED_GIB=0.25`). To release it: SQL editor →
 `select slot_name, active from pg_replication_slots;` →
 `select pg_drop_replication_slot('<the inactive powersync slot>');`.
-- **Render's 750 free hours** cover one always-on service. Keep `erp-poc-api` the only free web
-service on the account (static sites don't count).
+- **Fly's Free plan** is $5 of usage a month; the one 512 MB machine is about $3.70 of it. Past
+$5, Fly moves the account to Pay As You Go and bills the rest — it does not stop the machine. Look
+at the dashboard's usage page monthly, and keep `agyasei-api` the only app with a running machine.
+The Free plan is for personal projects: this demo qualifies; tenant #1's real trading would not.
 - **Supabase pauses** a free project after 7 days without activity; the worker queries it every
 minute, which should count — if the project is ever paused, restore it from the dashboard.
 
 ## 10. Taking it down
 
-Delete the Render services, the PowerSync instance and the Supabase project. Nothing else holds
-data. Devices keep their local copy until the app is uninstalled or the site data is cleared.
+Delete the Fly app (`fly apps destroy agyasei-api`), the Render services, the PowerSync instance
+and the Supabase project. Nothing else holds data. Devices keep their local copy until the app is uninstalled or the site data is cleared.
