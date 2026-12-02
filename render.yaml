@@ -4,12 +4,15 @@
 # docs/production-runbook.md) and this file changes nothing there. The POC
 # holds DEMO DATA ONLY: a free database has no point-in-time recovery.
 #
-#   erp-poc-api  API + scheduled-job worker + migrations in ONE free container
-#                (apps/api/src/cli/combined.ts). Free instances sleep after 15
-#                idle minutes; the runbook's uptime check on /readyz keeps it
-#                awake (~744 of the 750 free hours a month — so it must be the
-#                ONLY free web service on the Render account).
+#   erp-poc-api  SUPERSEDED by Fly (infra/fly/poc-api.toml, 2 December 2026).
+#                Kept only as the rollback path while the Fly API proves
+#                itself; suspend it in the dashboard after cutover
+#                (docs/poc-runbook.md §5b) and delete it once Fly has run a week.
+#                It was: API + scheduled-job worker + migrations in ONE free
+#                container (apps/api/src/cli/combined.ts), sleeping after 15
+#                idle minutes unless an uptime check kept it awake.
 #   erp-poc-web  the PWA as a static site: free, on Render's CDN, never sleeps.
+#                VITE_API_URL points at the Fly API.
 #
 # Render has no London region; Frankfurt is its EU choice (~15 ms from
 # Supabase London). Every value marked `sync: false` is asked for when the
@@ -96,7 +99,7 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: VITE_API_URL            # https://erp-poc-api.onrender.com
+      - key: VITE_API_URL            # https://agyasei-api.fly.dev
         sync: false
       - key: VITE_POWERSYNC_URL      # https://<instance>.powersync.journeyapps.com
         sync: false
@@ -129,7 +132,7 @@ services:
       # endpoint (PKCE).
       - path: /*
         name: Content-Security-Policy-Report-Only
-        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://*.onrender.com https://*.powersync.journeyapps.com wss://*.powersync.journeyapps.com https://*.zitadel.cloud; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://*.onrender.com https://*.fly.dev https://*.powersync.journeyapps.com wss://*.powersync.journeyapps.com https://*.zitadel.cloud; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
       # Cache rules ARE the offline story (default.conf.template): the service
       # worker and shell always revalidate, hashed assets are immutable, and the
       # version gate is never cached.
