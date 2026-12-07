@@ -24,7 +24,7 @@
 import { returnSlice } from '@erp/money';
 import type { DbExecutor, DbRow } from '../db';
 import { readDeviceLocation } from './session';
-import { ON_ACCOUNT_POSTING_ROLES, tenderRoleFacts } from './tender-methods';
+import { ON_ACCOUNT_POSTING_ROLES, tenderLabelForRow, tenderRoleFacts } from './tender-methods';
 
 export interface ReturnableTax {
   readonly code: string;
@@ -127,7 +127,7 @@ async function queuedReturns(db: DbExecutor, refs: readonly string[]): Promise<Q
 function mapTender(r: DbRow): ReturnableTender {
   return {
     methodId: String(r['method_id']),
-    name: typeof r['name'] === 'string' ? r['name'] : 'Payment',
+    name: tenderLabelForRow(r['name'], r['posting_role']),
     amountMinor: big(r['amount']),
     reference: typeof r['reference'] === 'string' ? r['reference'] : null,
     // From the ROLE, never the generated flags (tender-methods.ts says why).
@@ -184,7 +184,7 @@ export async function loadReturnableSale(db: DbExecutor, key: string): Promise<R
       )[0];
       tenders.push({
         methodId: String(t['methodId'] ?? ''),
-        name: typeof m?.['name'] === 'string' ? m['name'] : 'Payment',
+        name: tenderLabelForRow(m?.['name'], m?.['posting_role']),
         amountMinor: typeof t['amountMinor'] === 'string' ? BigInt(t['amountMinor']) : total - statedSum,
         reference: typeof t['reference'] === 'string' ? t['reference'] : null,
         isCash: tenderRoleFacts(m?.['posting_role'])?.isCash ?? false,

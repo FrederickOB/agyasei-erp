@@ -314,7 +314,9 @@ describe('cash position by the tenant’s own payment methods, and the tills beh
     // as itself, not folded into "settled at the counter".
     expect(within(table).getByText('Phone wallet')).toBeTruthy();
     expect(within(table).getByText((t) => t.includes('300.00'))).toBeTruthy();
-    expect(within(table).getByText(/sold on credit/)).toBeTruthy();
+    // The on-account row reads as the app's word for it, not the tenant's ("Tab").
+    expect(within(table).getByText('Credit')).toBeTruthy();
+    expect(within(table).queryByText('Tab')).toBeNull();
     const tills = screen.getByRole('list', { name: 'Tills' });
     expect(tills.textContent).toMatch(/1 of 1 tills closed, 1 counted, 1 off by a net/);
     expect(tills.textContent).toMatch(/1\.50/);

@@ -58,6 +58,7 @@ import { businessDateFor } from '../../lib/business-date';
 import { formatQtyScaled } from '../../lib/quantity';
 import { formatDaysE4, formatPercentE4 } from '../../lib/ratio';
 import { Money } from '../../money/Money';
+import { tenderLabel } from '../../data/queries/tender-methods';
 import { Icon } from '../../ui/Icon';
 import { withheld } from './withheld';
 import { Unit } from '../../ui/Unit';
@@ -296,8 +297,7 @@ function CashPanel({ from, to, apiOptions }: RangeProps): ReactNode {
                   {state.data.total.tenders.map((t) => (
                     <tr key={t.methodId}>
                       <th scope="row">
-                        {t.name}
-                        {t.isOnAccount ? <span className="report-loc-code"> · sold on credit</span> : null}
+                        {tenderLabel(t.name, t.isOnAccount)}
                       </th>
                       <td className="numeric tabular">{t.saleCount.toString()}</td>
                       <td className="numeric"><Money amount={t.amountMinor} /></td>

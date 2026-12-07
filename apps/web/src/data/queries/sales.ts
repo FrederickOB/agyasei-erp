@@ -6,6 +6,7 @@
 import { deriveRecordSyncState, type RecordSyncState } from '../../lib/badges';
 import type { DbExecutor, DbRow, LocalDb } from '../db';
 import { OUTBOX_QUEUE_ORDER_DESC } from '../sync/queue-seq';
+import { tenderLabelForRow } from './tender-methods';
 
 export interface RecordedSale {
   readonly id: string;
@@ -103,7 +104,7 @@ export async function recentReturns(db: LocalDb, limit = 20): Promise<RecordedSa
 
 /** One way a recorded sale was paid, as this device rang it. */
 export interface RecordedTender {
-  /** The tenant's own name for the method — rendered, never compared. */
+  /** What the app shows for the method (`tenderLabel`) — rendered, never compared. */
   readonly name: string;
   readonly amountMinor: bigint;
   readonly reference: string | null;
@@ -143,9 +144,9 @@ export async function getRecordedSaleTenders(db: DbExecutor, saleId: string): Pr
   const stated = parsed.reduce((a, t) => a + (t.amount ?? 0n), 0n);
   const out: RecordedTender[] = [];
   for (const t of parsed) {
-    const named = await db.getAll('SELECT name FROM tender_method WHERE id = ? LIMIT 1', [t.methodId]);
+    const named = await db.getAll('SELECT name, posting_role FROM tender_method WHERE id = ? LIMIT 1', [t.methodId]);
     out.push({
-      name: typeof named[0]?.['name'] === 'string' ? String(named[0]['name']) : 'Payment',
+      name: tenderLabelForRow(named[0]?.['name'], named[0]?.['posting_role']),
       amountMinor: t.amount ?? total - stated,
       reference: t.reference,
     });
