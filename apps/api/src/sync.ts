@@ -38,6 +38,7 @@ import {
   type UploadAckStatus,
 } from '@erp/contracts';
 import { requestAuth, type ContextOptions } from './context.js';
+import { refusalForLog } from './logging.js';
 import { appRouter } from './routers/index.js';
 import { createCallerFactory, type Context } from './trpc.js';
 
@@ -211,7 +212,24 @@ export async function registerSyncRoutes(
     const acks: UploadAck[] = [];
     // Sequential, in order: the outbox is an ordered queue (§3.3).
     for (const op of parsed.data.ops) {
-      acks.push(await applyOne(identityCtx, caller, op));
+      const ack = await applyOne(identityCtx, caller, op);
+      acks.push(ack);
+      // A refused op is a 200 like any other, and the device keeps the only
+      // copy of why. One line per refusal, ids and codes only (logging.ts).
+      if (ack.status === 'rejected') {
+        const reason = ack.reason ?? '';
+        req.log.warn(
+          {
+            tenant_id: identityCtx.identity.tenantId,
+            device_id: identityCtx.identity.deviceId,
+            op_kind: op.kind,
+            key: ack.key,
+            code: reason.split(':', 1)[0]?.trim() || null,
+            reason: refusalForLog(reason),
+          },
+          'sync upload refused',
+        );
+      }
     }
     return reply.code(200).send({ acks });
   });
