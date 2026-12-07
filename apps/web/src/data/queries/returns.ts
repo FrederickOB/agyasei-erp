@@ -24,6 +24,7 @@
 import { returnSlice } from '@erp/money';
 import type { DbExecutor, DbRow } from '../db';
 import { readDeviceLocation } from './session';
+import { ON_ACCOUNT_POSTING_ROLES, tenderRoleFacts } from './tender-methods';
 
 export interface ReturnableTax {
   readonly code: string;
@@ -129,8 +130,9 @@ function mapTender(r: DbRow): ReturnableTender {
     name: typeof r['name'] === 'string' ? r['name'] : 'Payment',
     amountMinor: big(r['amount']),
     reference: typeof r['reference'] === 'string' ? r['reference'] : null,
-    isCash: flag(r['is_cash']),
-    isOnAccount: flag(r['is_on_account']),
+    // From the ROLE, never the generated flags (tender-methods.ts says why).
+    isCash: tenderRoleFacts(r['posting_role'])?.isCash ?? false,
+    isOnAccount: tenderRoleFacts(r['posting_role'])?.isOnAccount ?? false,
   };
 }
 
@@ -178,15 +180,15 @@ export async function loadReturnableSale(db: DbExecutor, key: string): Promise<R
     for (const t of stated) statedSum += typeof t['amountMinor'] === 'string' ? BigInt(t['amountMinor']) : 0n;
     for (const t of stated) {
       const m = (
-        await db.getAll(`SELECT id, name, is_cash, is_on_account FROM tender_method WHERE id = ? LIMIT 1`, [String(t['methodId'] ?? '')])
+        await db.getAll(`SELECT id, name, posting_role FROM tender_method WHERE id = ? LIMIT 1`, [String(t['methodId'] ?? '')])
       )[0];
       tenders.push({
         methodId: String(t['methodId'] ?? ''),
         name: typeof m?.['name'] === 'string' ? m['name'] : 'Payment',
         amountMinor: typeof t['amountMinor'] === 'string' ? BigInt(t['amountMinor']) : total - statedSum,
         reference: typeof t['reference'] === 'string' ? t['reference'] : null,
-        isCash: flag(m?.['is_cash']),
-        isOnAccount: flag(m?.['is_on_account']),
+        isCash: tenderRoleFacts(m?.['posting_role'])?.isCash ?? false,
+        isOnAccount: tenderRoleFacts(m?.['posting_role'])?.isOnAccount ?? false,
       });
     }
     const onAccount = tenders.filter((t) => t.isOnAccount).reduce((a, t) => a + t.amountMinor, 0n);
@@ -234,7 +236,7 @@ export async function loadReturnableSale(db: DbExecutor, key: string): Promise<R
   const syncedReturns = await db.getAll(`SELECT id, kind FROM sale_return WHERE original_sale_id = ?`, [serverId]);
   const tenderRows = await db.getAll(
     `SELECT st.method_id, COALESCE(m.name, 'Payment') AS name, CAST(st.amount_minor AS TEXT) AS amount, st.reference,
-            m.is_cash, m.is_on_account
+            m.posting_role
        FROM sale_tender st LEFT JOIN tender_method m ON m.id = st.method_id
       WHERE st.sale_id = ? ORDER BY st.seq`,
     [serverId],
@@ -243,8 +245,9 @@ export async function loadReturnableSale(db: DbExecutor, key: string): Promise<R
     `SELECT CAST(COALESCE(SUM(rf.amount_minor), 0) AS TEXT) AS credited
        FROM sale_return r JOIN sale_return_refund rf ON rf.return_id = r.id
        JOIN tender_method m ON m.id = rf.method_id
-      WHERE r.original_sale_id = ? AND m.is_on_account = 1`,
-    [serverId],
+      WHERE r.original_sale_id = ?
+        AND m.posting_role IN (${ON_ACCOUNT_POSTING_ROLES.map(() => '?').join(', ')})`,
+    [serverId, ...ON_ACCOUNT_POSTING_ROLES],
   );
 
   const returnedBy = new Map(returnedRows.map((r) => [String(r['line_id']), big(r['qty'])]));

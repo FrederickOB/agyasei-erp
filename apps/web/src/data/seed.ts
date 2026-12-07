@@ -292,7 +292,7 @@ export async function seedDevDataIfEmpty(
     for (const [name, role, isCash, onAccount, needsRef, order] of [
       ['Cash', 'TILL_CASH', 1, 0, 0, 10],
       ['Mobile wallet', 'MOMO_WALLET', 0, 0, 1, 20],
-      ['On account', 'AR_TRADE', 0, 1, 0, 50],
+      ['Credit', 'AR_TRADE', 0, 1, 0, 50],
     ] as const) {
       await db.execute(
         `INSERT INTO tender_method (id, tenant_id, code, name, posting_role, is_cash, is_on_account,

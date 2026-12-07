@@ -557,7 +557,7 @@ export async function checkout(db: LocalDb, input: CheckoutInput): Promise<Check
       }];
     }
     if (tenders.some((t) => t.method.isOnAccount) && input.customerId === undefined) {
-      throw new SaleContextIncompleteError('A sale on account needs a customer.');
+      throw new SaleContextIncompleteError('A credit sale needs a customer.');
     }
 
     // The number is drawn INSIDE this transaction: a checkout that rolls back

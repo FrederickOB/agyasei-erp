@@ -324,7 +324,7 @@ export function LimitForm({
       return;
     }
     if (limitMinor < 0n) {
-      setProblem('A credit limit cannot be negative. Use 0 to stop this customer buying on account.');
+      setProblem('A credit limit cannot be negative. Use 0 to stop this customer buying on credit.');
       return;
     }
     const terms = Number(termsText);
@@ -492,7 +492,7 @@ export interface StatusFormProps {
  * are the three values `sales.createSale` reads, described.
  */
 const STATUS_MEANING: Record<string, string> = {
-  ACTIVE: 'Open. They can buy on account, up to the limit.',
+  ACTIVE: 'Open. They can buy on credit, up to the limit.',
   SUSPENDED: 'Stopped. No new credit sales — they can still buy for cash, and they still owe what they owe.',
   CLOSED: 'Finished. Settled and put away. Nothing further goes on this account.',
 };
@@ -665,7 +665,7 @@ export function StatusForm({
       </p>
       <p className="adjust-kind-note">
         This needs a connection and nothing is queued. A till that is offline right now will not
-        learn about it until it syncs, and can keep selling on account until then.
+        learn about it until it syncs, and can keep selling on credit until then.
       </p>
       {problem === null ? null : <Problem text={problem} />}
       <div className="threshold-form-actions">
@@ -811,7 +811,7 @@ export function RepaymentForm({
             aria-label="Against which invoice"
             onChange={(e) => setAppliesTo(e.currentTarget.value)}
           >
-            <option value="">Leave it on account</option>
+            <option value="">Toward their balance (no particular invoice)</option>
             {invoices.map((inv) => (
               <option key={inv.chargeId} value={inv.chargeId}>
                 {inv.dueDate ?? '—'} · {String(inv.daysPastDue)} days past due
@@ -854,7 +854,7 @@ export function QueuedRepaymentReceipt({
       <span>
         Recorded on this device: <Money amount={-queued.amountMinor} /> received on{' '}
         <span className="tabular">{queued.businessDate}</span>
-        {queued.appliesToId === null ? ', left on account' : ', against one invoice'}. It is saved
+        {queued.appliesToId === null ? ', toward their balance' : ', against one invoice'}. It is saved
         here and will be sent when there is a connection.{' '}
         <strong>
           The balance above was asked for before this and does not include it.
