@@ -9,6 +9,13 @@
  *   - when the connector comes up (`setConnected(true)`),
  *   - on a retry timer while anything is deferred or the transport failed.
  *
+ * A change-bus wake sends only what the server has NOT already refused. A
+ * refused op waits for the retry timer, a reconnect or a start. Otherwise a
+ * refusal re-sends itself: the drain writes the server's sentence onto the
+ * outbox row, that write is a change, and the change woke the drain again —
+ * about one upload every 0.6 s for as long as the app stayed open, seen live
+ * on 7 December 2026 with a credit sale the server kept refusing.
+ *
  * Drains are single-flight: one at a time, with a queued re-run when a write
  * arrives mid-drain. The drain function itself owns the never-complete-
  * without-ack discipline (upload.ts); the runtime only decides WHEN.
@@ -20,9 +27,18 @@
 import type { SyncStatusSource } from '../db';
 import type { DrainProgress, DrainReport } from './upload';
 
+/** What one drain pass may send. */
+export interface DrainPass {
+  /**
+   * Re-send ops the server already refused (`last_refusal_at` set). False only
+   * for a pass a change-bus wake started; see the file header for why.
+   */
+  readonly resendRefused: boolean;
+}
+
 export interface SyncRuntimeOptions {
   /** One drain pass (see upload.ts drainOutbox); reports progress via the callback. */
-  readonly drain: (onProgress: (p: DrainProgress | null) => void) => Promise<DrainReport>;
+  readonly drain: (onProgress: (p: DrainProgress | null) => void, pass: DrainPass) => Promise<DrainReport>;
   /** Subscribe to local data changes (new outbox rows). Returns unsubscribe. */
   readonly subscribeChanges: (listener: () => void) => () => void;
   /** Delay before retrying a pass that left work behind. Default 30s. */
@@ -35,6 +51,8 @@ export class SyncRuntime implements SyncStatusSource {
   private connectedFlag = false;
   private draining = false;
   private rerunRequested = false;
+  /** Whether any request folded into the queued re-run wanted refused ops re-sent. */
+  private rerunResendsRefused = false;
   private stopped = true;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribeChanges: (() => void) | null = null;
@@ -73,7 +91,9 @@ export class SyncRuntime implements SyncStatusSource {
     if (!this.stopped) return;
     this.stopped = false;
     this.unsubscribeChanges = this.opts.subscribeChanges(() => {
-      if (!this.stopped) void this.drainNow();
+      // New work, or a download — never a reason to re-send what the server
+      // has just refused. The drain's own refusal bookkeeping arrives here.
+      if (!this.stopped) void this.drainNow({ resendRefused: false });
     });
     void this.drainNow();
   }
@@ -88,22 +108,30 @@ export class SyncRuntime implements SyncStatusSource {
     }
   }
 
-  /** Single-flight drain; a call during a drain queues exactly one re-run. */
-  async drainNow(): Promise<void> {
+  /**
+   * Single-flight drain; a call during a drain queues exactly one re-run.
+   * Re-sends refused ops unless told not to (only the change bus says so).
+   */
+  async drainNow(options: { readonly resendRefused?: boolean } = {}): Promise<void> {
+    const resendRefused = options.resendRefused ?? true;
     if (this.draining) {
       this.rerunRequested = true;
+      this.rerunResendsRefused ||= resendRefused;
       return;
     }
     this.draining = true;
+    let pass: DrainPass = { resendRefused };
     try {
       do {
         this.rerunRequested = false;
-        const report = await this.opts.drain((p) => this.emitProgress(p));
+        this.rerunResendsRefused = false;
+        const report = await this.opts.drain((p) => this.emitProgress(p), pass);
         if (!this.stopped && (report.deferred > 0 || !report.transportOk)) {
           this.scheduleRetry();
         }
         // `stopped` gates timers and subscriptions, not an explicit request:
         // a queued re-run always drains (the drain itself is safe anytime).
+        pass = { resendRefused: this.rerunResendsRefused };
       } while (this.rerunRequested);
     } catch {
       // A drain failure (local db error) is retried like a transport failure.

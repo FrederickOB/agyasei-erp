@@ -326,7 +326,7 @@ export async function openLocalDb(): Promise<LocalDb> {
     // reconnect" trigger belongs with the counter's reconnect UX and is not
     // wired. `packages/wire-conformance/test/sequence-client-to-api.test.ts`
     // and drill D7 exercise the whole path explicitly.
-    drain: async (onProgress) => {
+    drain: async (onProgress, pass) => {
       // ── A REVOKED DEVICE NEVER USES THE NORMAL QUEUE AGAIN (§2.7) ────────
       // The outbox drains to /sync/revoked-drain (review, posts nothing),
       // and the device wipes only once the server has every write.
@@ -354,6 +354,7 @@ export async function openLocalDb(): Promise<LocalDb> {
       const report = await drainOutbox(base, transport, {
         onProgress,
         onResult: sequenceResultHandler(base),
+        holdRefused: !pass.resendRefused,
       });
       // The server refused these and the device will keep trying. Said out
       // loud, once per pass, because the alternative is a write retried every

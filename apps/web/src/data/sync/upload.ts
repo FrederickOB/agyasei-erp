@@ -148,6 +148,14 @@ export interface DrainOptions {
    * this to adopt the block the server issued (data/sequence.ts adoptBlock).
    */
   readonly onResult?: (op: PendingOp, result: unknown) => void | Promise<void>;
+  /**
+   * Leave out ops the server has already refused (`last_refusal_at` set) and
+   * send only the rest. The held ops stay pending and are counted in
+   * `deferred`, so the caller keeps its retry timer; they are re-sent by the
+   * next pass that does not hold them. The runtime holds them on a change-bus
+   * wake, which is how a refusal stops re-sending itself (runtime.ts).
+   */
+  readonly holdRefused?: boolean;
 }
 
 export interface DrainReport {
@@ -198,11 +206,13 @@ export const NO_ACK_REASON = 'NO_ACK: the server did not answer for this write';
 export async function readPendingOps(
   db: LocalDb,
   limit: number = MAX_UPLOAD_BATCH,
+  options: { readonly excludeRefused?: boolean } = {},
 ): Promise<PendingOp[]> {
+  const refused = options.excludeRefused === true ? 'AND last_refusal_at IS NULL' : '';
   const rows = await db.getAll(
     `SELECT id, idempotency_key, claimed_hlc, kind, payload, created_at
        FROM outbox
-      WHERE server_ack_at IS NULL AND rejected_at IS NULL
+      WHERE server_ack_at IS NULL AND rejected_at IS NULL ${refused}
       ORDER BY ${OUTBOX_QUEUE_ORDER}
       LIMIT ?`,
     [Math.min(limit, MAX_UPLOAD_BATCH)],
@@ -215,6 +225,15 @@ export async function readPendingOps(
     payloadJson: String(row['payload']),
     createdAt: String(row['created_at']),
   }));
+}
+
+/** Pending ops the server has already refused at least once. */
+async function countRefusedPending(db: LocalDb): Promise<number> {
+  const rows = await db.getAll(
+    `SELECT COUNT(*) AS n FROM outbox
+      WHERE server_ack_at IS NULL AND rejected_at IS NULL AND last_refusal_at IS NOT NULL`,
+  );
+  return Number(rows[0]?.['n'] ?? 0);
 }
 
 /**
@@ -232,13 +251,17 @@ export async function drainOutbox(
   const onProgress = options.onProgress ?? ((): void => undefined);
   const results: { op: PendingOp; result: unknown }[] = [];
 
-  const ops = await readPendingOps(db, options.batchLimit ?? MAX_UPLOAD_BATCH);
+  const holdRefused = options.holdRefused === true;
+  const ops = await readPendingOps(db, options.batchLimit ?? MAX_UPLOAD_BATCH, { excludeRefused: holdRefused });
+  // Held back this pass, still pending: counted as deferred so a retry follows.
+  const held = holdRefused ? await countRefusedPending(db) : 0;
   if (ops.length === 0) {
+    // Nothing sent and nothing written, so nothing is announced either.
     return {
       batchSize: 0,
       completed: 0,
       rejected: 0,
-      deferred: 0,
+      deferred: held,
       deferredReasons: [],
       transportOk: true,
     };
@@ -266,7 +289,7 @@ export async function drainOutbox(
       batchSize: ops.length,
       completed: 0,
       rejected: 0,
-      deferred: ops.length,
+      deferred: ops.length + held,
       deferredReasons: [],
       transportOk: false,
     };
@@ -360,5 +383,5 @@ export async function drainOutbox(
   if (completed > 0 || rejected > 0 || deferredReasons.length > 0) db.changes.notify();
   onProgress(null);
 
-  return { batchSize: ops.length, completed, rejected, deferred, deferredReasons, transportOk: true };
+  return { batchSize: ops.length, completed, rejected, deferred: deferred + held, deferredReasons, transportOk: true };
 }
