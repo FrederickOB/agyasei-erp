@@ -203,7 +203,7 @@ export function downloadFixture(): DownloadFixture {
       tender_method: [
         ['Cash', 'TILL_CASH', 1, 0, 0, 10],
         ['Mobile money', 'MOMO_WALLET', 0, 0, 1, 20],
-        ['Bank transfer', 'BANK_TRANSFER', 0, 0, 1, 30],
+        ['Bank transfer', 'BANK', 0, 0, 1, 30],
         ['On account', 'AR_TRADE', 0, 1, 0, 50],
       ].map(([name, role, isCash, onAccount, needsRef, order], i) => ({
         ...base(),
