@@ -194,7 +194,8 @@ describe('the receipt says how the sale was actually paid', () => {
     await usable(db, svc);
     expect((await svc.afterSale(saleId, cart, TEST_CURRENCY)).status).toBe('queued');
     const doc = (await getQueueEntry(db, saleId))?.doc;
-    expect(doc?.tenders).toEqual([{ method: 'Tab', amountMinor: 186_000n, reference: null }]);
+    // Printed under the app's word for it, whatever the tenant named the row ("Tab").
+    expect(doc?.tenders).toEqual([{ method: 'Credit', amountMinor: 186_000n, reference: null }]);
     expect(doc?.changeMinor).toBe(0n);
   });
 });

@@ -28,6 +28,7 @@ import type { CurrencySpec } from '@erp/money';
 import type { DbExecutor, LocalDb } from '../data/db';
 import { getRecordedSaleTenders } from '../data/queries/sales';
 import { readDeviceLocation } from '../data/queries/session';
+import { tenderLabelForRow } from '../data/queries/tender-methods';
 import { lineTotalMinor, type CartPricing, type CartPricingBasis } from '../data/pricing/cart-pricing';
 import type { CartLineRow } from '../data/queries/cart';
 import type { PricedReturn, ReturnableSale } from '../data/queries/returns';
@@ -394,14 +395,14 @@ export async function documentFromSyncedSale(db: LocalDb, saleId: string): Promi
   // The SERVER's tender rows for this sale (with the tenant's method names);
   // until they stream back, the lines the device queued.
   const tenderRows = await db.getAll(
-    `SELECT COALESCE(m.name, 'Payment') AS name, CAST(st.amount_minor AS TEXT) AS amount, st.reference
+    `SELECT m.name, m.posting_role, CAST(st.amount_minor AS TEXT) AS amount, st.reference
        FROM sale_tender st
        LEFT JOIN tender_method m ON m.id = st.method_id
       WHERE st.sale_id = ? ORDER BY st.seq ASC`,
     [String(sale['id'])],
   );
   const synced: RecordedReceiptTender[] = tenderRows.map((r) => ({
-    name: String(r['name']),
+    name: tenderLabelForRow(r['name'], r['posting_role']),
     amountMinor: big(r['amount']),
     reference: typeof r['reference'] === 'string' ? r['reference'] : null,
   }));

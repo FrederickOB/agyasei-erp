@@ -102,18 +102,45 @@ function Problem({ text }: { readonly text: string }): ReactNode {
 // 1. Opening an account
 // ---------------------------------------------------------------------------
 
+/** The customer an account was opened for — for a new one, as it was typed. */
+export interface OpenedCustomer {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly phone: string | null;
+}
+
 export interface OpenAccountFormProps {
-  readonly customerId: string;
-  readonly customerName: string;
+  /**
+   * The customer, when this device already knows them. Omit BOTH to add a NEW
+   * customer: the form then also asks for their name, phone and code, and the
+   * customer and their account are created together, in one request
+   * (`credit.openAccount` with `newCustomer`).
+   */
+  readonly customerId?: string;
+  readonly customerName?: string;
+  /** A new customer only: what to start the name with (what was typed into a search). */
+  readonly initialName?: string;
   readonly apiOptions: ApiCallOptions;
   /** Whether this session may set a NON-ZERO limit (`credit.limit.change`). */
   readonly canSetLimit: boolean;
-  readonly onOpened: (accountId: string) => void;
+  readonly onOpened: (accountId: string, customer: OpenedCustomer) => void;
   readonly onCancel: () => void;
 }
 
 /**
- * Open a credit account for a customer this device already knows.
+ * The code a new customer gets when nobody typed one. Derived from the
+ * attempt's key, so a retry of the same attempt sends the same code (the
+ * server compares the whole payload under one key) and two attempts do not
+ * collide on `customer_code_uq`. The key's tail is its random part.
+ */
+function madeUpCustomerCode(attempt: Attempt): string {
+  return `C-${attempt.idempotencyKey.replace(/-/g, '').slice(-6).toUpperCase()}`;
+}
+
+/**
+ * Open a credit account — for a customer this device already knows, or for a
+ * new customer created in the same request.
  *
  * `credit.limit.change` is asked for separately, and only when the limit is
  * non-zero — exactly as the server asks for it. Opening an account with real
@@ -123,12 +150,17 @@ export interface OpenAccountFormProps {
 export function OpenAccountForm({
   customerId,
   customerName,
+  initialName = '',
   apiOptions,
   canSetLimit,
   onOpened,
   onCancel,
 }: OpenAccountFormProps): ReactNode {
   const spec = useCurrencySpec();
+  const isNew = customerId === undefined;
+  const [nameText, setNameText] = useState(initialName);
+  const [phoneText, setPhoneText] = useState('');
+  const [codeText, setCodeText] = useState('');
   const [limitText, setLimitText] = useState('0');
   const [termsText, setTermsText] = useState('30');
   const [feeText, setFeeText] = useState('0');
@@ -137,6 +169,17 @@ export function OpenAccountForm({
   const [attempt, setAttempt] = useState<Attempt>(newAttempt);
 
   const submit = useCallback(() => {
+    const name = nameText.trim();
+    const phone = phoneText.trim();
+    const code = codeText.trim().length > 0 ? codeText.trim() : madeUpCustomerCode(attempt);
+    if (isNew && name.length === 0) {
+      setProblem('Type the customer’s name.');
+      return;
+    }
+    if (isNew && code.length > 64) {
+      setProblem('A customer code is at most 64 characters.');
+      return;
+    }
     let limitMinor: bigint;
     try {
       limitMinor = parse(limitText.trim(), spec);
@@ -173,7 +216,9 @@ export function OpenAccountForm({
     void openCreditAccount(
       {
         ...attempt,
-        customerId,
+        ...(customerId !== undefined
+          ? { customerId }
+          : { newCustomer: { code, name, ...(phone.length > 0 ? { phone } : {}) } }),
         termsDays: terms,
         feeRateBpPerMonth: feeBp,
         // Minor units as a decimal STRING. A JSON number is a float64 in every
@@ -185,7 +230,12 @@ export function OpenAccountForm({
       setSaving(false);
       if (result.ok) {
         setAttempt(newAttempt());
-        onOpened(result.data.accountId);
+        onOpened(result.data.accountId, {
+          id: result.data.customerId,
+          code: isNew ? code : '',
+          name: isNew ? name : (customerName ?? ''),
+          phone: isNew && phone.length > 0 ? phone : null,
+        });
         return;
       }
       setProblem(
@@ -197,20 +247,75 @@ export function OpenAccountForm({
         ),
       );
     });
-  }, [apiOptions, attempt, canSetLimit, customerId, feeText, limitText, onOpened, spec, termsText]);
+  }, [
+    apiOptions,
+    attempt,
+    canSetLimit,
+    codeText,
+    customerId,
+    customerName,
+    feeText,
+    isNew,
+    limitText,
+    nameText,
+    onOpened,
+    phoneText,
+    spec,
+    termsText,
+  ]);
 
   return (
     <form
       className="threshold-form"
-      aria-label="Open a credit account"
+      aria-label={isNew ? 'Add a new customer' : 'Open a credit account'}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
       }}
     >
-      <p className="threshold-form-product">
-        <span className="report-loc-name">{customerName}</span>
-      </p>
+      {isNew ? (
+        <>
+          <label className="threshold-form-field">
+            <span>Name</span>
+            <input
+              type="text"
+              autoComplete="off"
+              autoCapitalize="words"
+              data-autofocus
+              value={nameText}
+              aria-label="Customer name"
+              onChange={(e) => setNameText(e.currentTarget.value)}
+            />
+          </label>
+          <label className="threshold-form-field">
+            <span>Phone (optional)</span>
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="off"
+              value={phoneText}
+              aria-label="Phone"
+              onChange={(e) => setPhoneText(e.currentTarget.value)}
+            />
+          </label>
+          <label className="threshold-form-field">
+            <span>Customer code (optional — one is made up if you leave it blank)</span>
+            <input
+              type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              maxLength={64}
+              value={codeText}
+              aria-label="Customer code"
+              onChange={(e) => setCodeText(e.currentTarget.value)}
+            />
+          </label>
+        </>
+      ) : (
+        <p className="threshold-form-product">
+          <span className="report-loc-name">{customerName}</span>
+        </p>
+      )}
       <label className="threshold-form-field">
         <span>Credit limit</span>
         <input
@@ -262,7 +367,7 @@ export function OpenAccountForm({
           Not now
         </button>
         <button type="submit" className="primary-action pressable" disabled={saving}>
-          {saving ? 'Opening…' : 'Open the account'}
+          {isNew ? (saving ? 'Adding…' : 'Add customer') : saving ? 'Opening…' : 'Open the account'}
         </button>
       </div>
     </form>

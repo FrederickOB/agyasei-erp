@@ -294,7 +294,7 @@ describe('tender lines at the counter', () => {
   it('does NOT offer an on-account method to a session not known to hold the credit capability', async () => {
     const { db } = await device({ till: DAY });
     const panel = await toTender(db);
-    expect(within(panel).queryByRole('button', { name: 'Tab' })).toBeNull();
+    expect(within(panel).queryByRole('button', { name: 'Credit' })).toBeNull();
     expect(within(panel).getAllByRole('button', { name: 'Notes and coins' }).length).toBeGreaterThan(0);
   });
 });

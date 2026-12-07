@@ -34,7 +34,11 @@ import type { DbExecutor, DbRow } from '../db';
 
 export interface TenderMethod {
   readonly id: string;
-  /** The tenant's own label. Render it; never test it. */
+  /**
+   * What the app shows for it (`tenderLabel`): the tenant's own name, or
+   * "Credit" for a method whose money is the customer's debt. Render it;
+   * never test it.
+   */
   readonly name: string;
   readonly isCash: boolean;
   readonly isOnAccount: boolean;
@@ -45,6 +49,26 @@ export interface TenderMethod {
 
 function flag(v: unknown): boolean {
   return v === 1 || v === '1' || v === true;
+}
+
+/**
+ * What the app CALLS a method whose money is the customer's debt, whatever
+ * the tenant named its row. A product decision (7 December 2026): every
+ * screen, receipt and report says "Credit" for it. Chosen from the posting
+ * ROLE, so no method's name is ever compared to anything (§8.9), and it is
+ * the same for every tenant (CLAUDE.md §2.9).
+ */
+export const CREDIT_TENDER_LABEL = 'Credit';
+
+/** The name to show for a method: its tenant's name, or the credit label. */
+export function tenderLabel(tenantName: string, isOnAccount: boolean): string {
+  return isOnAccount ? CREDIT_TENDER_LABEL : tenantName;
+}
+
+/** `tenderLabel` straight off a row that carries `name` and `posting_role`. */
+export function tenderLabelForRow(name: unknown, postingRole: unknown, fallback = 'Payment'): string {
+  const tenantName = typeof name === 'string' && name.length > 0 ? name : fallback;
+  return tenderLabel(tenantName, tenderRoleFacts(postingRole)?.isOnAccount ?? false);
 }
 
 /** What a posting role means at the counter. */
@@ -80,7 +104,7 @@ function mapMethod(row: DbRow): TenderMethod | null {
   if (facts === null) return null;
   return {
     id: String(row['id']),
-    name: String(row['name'] ?? ''),
+    name: tenderLabel(String(row['name'] ?? ''), facts.isOnAccount),
     ...facts,
     requiresReference: flag(row['requires_reference']),
   };

@@ -127,6 +127,9 @@ function refusalMessage(err: unknown): string {
   return `This sale was not recorded: ${err instanceof Error ? err.message : String(err)}`;
 }
 
+/** The API client's defaults — what every screen calls with when the shell passes none. */
+const NO_API_OPTIONS: ApiCallOptions = {};
+
 export function Counter({
   db,
   permissions,
@@ -191,6 +194,15 @@ export function Counter({
       ? null
       : onAccountCeiling(permissions, till.locationId);
   const canSellOnAccount = ceiling !== null && (ceiling === 'unbounded' || ceiling > 0n);
+  // "Add new customer" opens a credit account at the office, so it is offered
+  // only to a session holding `credit.account.manage` (never in the local
+  // rehearsal, which has no session). The server checks the capability again,
+  // tenant-wide. No `apiOptions` is normal: the shell passes none and the API
+  // client finds the server itself — exactly as the Credit screen relies on.
+  const addCustomer =
+    permissions !== undefined && holdsCapability(permissions, 'credit.account.manage')
+      ? { apiOptions: apiOptions ?? NO_API_OPTIONS, canSetLimit: holdsCapability(permissions, 'credit.limit.change') }
+      : undefined;
 
   // THE MIDNIGHT CLOSE (§8.2a). Checked on arrival and every half minute while
   // the counter is idle at the cart — never mid-tender, where a sale is in a
@@ -730,6 +742,7 @@ export function Counter({
           customers={creditCustomers ?? []}
           canSellOnAccount={canSellOnAccount}
           onAccountCeilingMinor={typeof ceiling === 'bigint' ? ceiling : null}
+          {...(addCustomer === undefined ? {} : { addCustomer })}
           onBack={() => setMode({ step: 'cart' })}
           onComplete={onCompleteSale}
           {...(wide ? { summaryLines: lines ?? [] } : {})}
