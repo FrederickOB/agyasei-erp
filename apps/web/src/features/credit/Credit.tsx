@@ -723,9 +723,9 @@ export function Credit({ db, permissions, apiOptions }: CreditProps): ReactNode 
       {customers !== undefined && customers.length === 0 ? (
         <div className="empty-state">
           <Icon name="tag" size={40} />
-          <span className="empty-title">No customers buy on account here yet</span>
+          <span className="empty-title">No customers buy on credit here yet</span>
           <p className="empty-body">
-            Customers set up to buy on account arrive with the rest of this counter&rsquo;s data.
+            Customers set up to buy on credit arrive with the rest of this counter&rsquo;s data.
             None have arrived.
           </p>
         </div>
@@ -1051,7 +1051,7 @@ function CreditPositionFor({
           */}
           <section className="report-panel">
             <header className="report-panel-head">
-              <h3>Whether they may buy on account at all</h3>
+              <h3>Whether they may buy on credit at all</h3>
             </header>
             {changingStatus && canManage ? (
               <StatusForm

@@ -972,7 +972,7 @@ describe('stopping and reopening an account', () => {
     await pickCustomer();
     // The STATUS is not hidden from them — it is on the balance panel and said
     // again in words. Only the decision is somebody else's.
-    expect(await screen.findByText(/Whether they may buy on account at all/)).toBeDefined();
+    expect(await screen.findByText(/Whether they may buy on credit at all/)).toBeDefined();
     expect(screen.getAllByText(/ACTIVE/).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Stop this account' })).toBeNull();
     expect(screen.getByText(/Stopping or reopening this account/)).toBeDefined();
@@ -1112,6 +1112,6 @@ describe('stopping and reopening an account', () => {
   it('does not claim a reach it has not got — a dark till keeps selling until it syncs', async () => {
     await openStatusForm(answering());
     const note = screen.getByText(/A till that is offline right now/);
-    expect(note.textContent).toContain('can keep selling on account until then');
+    expect(note.textContent).toContain('can keep selling on credit until then');
   });
 });

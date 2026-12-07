@@ -302,7 +302,7 @@ export function ReturnFlow({
         <>
           {mode === 'return' && priced !== null && priced.onAccountMinor > 0n ? (
             <div className="total-row">
-              <span className="total-label">Credited to the customer’s account (the sale was on account)</span>
+              <span className="total-label">Taken off what the customer owes (it was a credit sale)</span>
               <Money amount={priced.onAccountMinor} className="money" />
             </div>
           ) : null}

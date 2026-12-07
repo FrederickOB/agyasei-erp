@@ -164,7 +164,7 @@ export function TenderPanel({
       .filter((l) => l.method.isOnAccount)
       .reduce((a, l) => a + l.appliedMinor, 0n);
     if (onAccount > onAccountCeilingMinor) {
-      problem = `That is more than you may put on account here (${format(onAccountCeilingMinor, spec)}). Ask a manager, or take part of it another way.`;
+      problem = `That is more than you may sell on credit here (${format(onAccountCeilingMinor, spec)}). Ask a manager, or take part of it another way.`;
       settled = null;
     }
   }
@@ -189,7 +189,7 @@ export function TenderPanel({
     problem !== null
       ? problem
       : needsCustomer && customerId.length === 0
-        ? 'Choose the customer this goes on account to.'
+        ? 'Choose the customer buying on credit.'
         : incomplete
           ? lines.length === 1
             ? 'Tap an amount, or type what the customer handed over.'

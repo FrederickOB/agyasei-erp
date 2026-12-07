@@ -518,7 +518,7 @@ export async function documentForReturn(
     }
   }
   const total = facts.priced !== null ? facts.priced.totalMinor : facts.sale.totalMinor;
-  const accountName = facts.sale.tenders.find((t) => t.isOnAccount)?.name ?? 'Account';
+  const accountName = facts.sale.tenders.find((t) => t.isOnAccount)?.name ?? 'Credit';
   const tenders: RecordedReceiptTender[] =
     facts.priced === null
       ? facts.sale.tenders.map((t) => ({ name: t.name, amountMinor: -t.amountMinor, reference: t.reference }))

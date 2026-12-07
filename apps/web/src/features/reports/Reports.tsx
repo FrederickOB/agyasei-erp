@@ -252,7 +252,7 @@ function CashPanel({ from, to, apiOptions }: RangeProps): ReactNode {
                 <tr>
                   <th scope="col">Location</th>
                   <th scope="col" className="numeric">Settled at the counter</th>
-                  <th scope="col" className="numeric">On account</th>
+                  <th scope="col" className="numeric">On credit</th>
                   <th scope="col" className="numeric">Billed</th>
                 </tr>
               </thead>
@@ -297,7 +297,7 @@ function CashPanel({ from, to, apiOptions }: RangeProps): ReactNode {
                     <tr key={t.methodId}>
                       <th scope="row">
                         {t.name}
-                        {t.isOnAccount ? <span className="report-loc-code"> on account</span> : null}
+                        {t.isOnAccount ? <span className="report-loc-code"> · sold on credit</span> : null}
                       </th>
                       <td className="numeric tabular">{t.saleCount.toString()}</td>
                       <td className="numeric"><Money amount={t.amountMinor} /></td>
