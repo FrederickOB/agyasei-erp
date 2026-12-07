@@ -99,6 +99,48 @@ export const saleLineInput = z
 export const TENDER_SETTLEMENTS = ['IMMEDIATE', 'ON_ACCOUNT'] as const;
 export type TenderSettlement = (typeof TENDER_SETTLEMENTS)[number];
 
+/**
+ * The posting roles a tender method may carry — platform vocabulary, mirroring
+ * migration 0020's `tm_settlement_role` CHECK on `app.tender_method.posting_role`
+ * (and `@erp/db`'s `SettlementRole`, which `apps/api/src/tender.ts` proves is
+ * the same set at compile time).
+ */
+export const TENDER_POSTING_ROLES = ['TILL_CASH', 'MOMO_WALLET', 'BANK', 'AR_TRADE'] as const;
+export type TenderPostingRole = (typeof TENDER_POSTING_ROLES)[number];
+
+export function isTenderPostingRole(v: unknown): v is TenderPostingRole {
+  return typeof v === 'string' && (TENDER_POSTING_ROLES as readonly string[]).includes(v);
+}
+
+/**
+ * What each posting role SETTLES AS — the ONE table both halves of the
+ * two-answer check read. The device derives a line's declared settlement from
+ * it; the server maps the method's role through it and refuses a disagreement.
+ *
+ * WHY THE DEVICE READS THE ROLE, NOT `is_on_account`: the table's `is_cash` and
+ * `is_on_account` are STORED GENERATED columns, and Postgres logical
+ * replication before 18 does not publish generated columns. Every tender
+ * method row PowerSync streams after its initial snapshot therefore reaches a
+ * device with both flags NULL — and a device that read them declared every
+ * on-account line IMMEDIATE, which the server (rightly) refused. `posting_role`
+ * is an ordinary column and always arrives.
+ *
+ * TOTAL over `TenderPostingRole`, so a fifth role cannot arrive without a
+ * decision here.
+ */
+export const POSTING_ROLE_SETTLEMENT: Readonly<Record<TenderPostingRole, TenderSettlement>> = {
+  TILL_CASH: 'IMMEDIATE',
+  MOMO_WALLET: 'IMMEDIATE',
+  BANK: 'IMMEDIATE',
+  AR_TRADE: 'ON_ACCOUNT',
+};
+
+/**
+ * The role whose money is in the till's drawer: change can be given and
+ * cash-up counts it. Mirrors the generated `is_cash` (posting_role = TILL_CASH).
+ */
+export const DRAWER_CASH_POSTING_ROLE = 'TILL_CASH' satisfies TenderPostingRole;
+
 /** A split tender rarely has more than three parts; eight is generous. */
 export const MAX_TENDER_LINES = 8;
 

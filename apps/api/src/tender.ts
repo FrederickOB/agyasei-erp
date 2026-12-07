@@ -6,7 +6,11 @@
  * prices the sale; this file decides authority and arithmetic, so both can be
  * tested exhaustively (CLAUDE.md §2.7 category 1).
  */
-import type { TenderSettlement } from '@erp/contracts';
+import {
+  POSTING_ROLE_SETTLEMENT,
+  type TenderPostingRole,
+  type TenderSettlement,
+} from '@erp/contracts';
 import type { PermissionCode, SettlementRole } from '@erp/db';
 
 /**
@@ -33,13 +37,20 @@ export const SETTLEMENT_PERMISSION: Record<TenderSettlement, PermissionCode> = {
  * looks the method up, maps its role through this table, and refuses a line
  * whose two answers disagree. TOTAL over `SettlementRole` (migration 0020's
  * CHECK), so a fifth role cannot arrive without a decision here.
+ *
+ * It IS the contract's table — the same object the device derives its
+ * declaration from — so the two answers cannot drift apart in code.
  */
-export const ROLE_SETTLEMENT: Record<SettlementRole, TenderSettlement> = {
-  TILL_CASH: 'IMMEDIATE',
-  MOMO_WALLET: 'IMMEDIATE',
-  BANK: 'IMMEDIATE',
-  AR_TRADE: 'ON_ACCOUNT',
-};
+export const ROLE_SETTLEMENT: Readonly<Record<SettlementRole, TenderSettlement>> = POSTING_ROLE_SETTLEMENT;
+
+/**
+ * `@erp/db`'s roles and the contract's roles are ONE set. `@erp/db` cannot
+ * import the contract and the browser cannot import `@erp/db`, so the two
+ * lists live apart; a role added to either alone fails to compile here.
+ */
+type SameSet<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const _rolesAgree: SameSet<SettlementRole, TenderPostingRole> = true;
+void _rolesAgree;
 
 /**
  * The capability the MIDDLEWARE checks, read out of the validated input.

@@ -37,9 +37,13 @@ export {
 } from './wire.js';
 
 export {
+  DRAWER_CASH_POSTING_ROLE,
   MAX_TENDER_LINES,
+  POSTING_ROLE_SETTLEMENT,
+  TENDER_POSTING_ROLES,
   TENDER_SETTLEMENTS,
   comparePriceCheck,
+  isTenderPostingRole,
   createSaleInput,
   saleLineInput,
   saleTenderInput,
@@ -50,6 +54,7 @@ export {
   type SaleLineParsed,
   type SaleTenderInput,
   type SaleTenderParsed,
+  type TenderPostingRole,
   type TenderSettlement,
 } from './sale.js';
 
