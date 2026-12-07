@@ -16,10 +16,12 @@
  *     never applied;
  *   - unauthenticated calls are refused outright.
  */
+import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { uuidv7 } from '@erp/db';
 import { signDevToken } from '../src/auth.js';
+import { productionLoggerOptions } from '../src/logging.js';
 import { buildServer } from '../src/server.js';
 import type { UploadAck } from '../src/sync.js';
 import { createApiHarness, JWT_SECRET, type ApiHarness } from './util.js';
@@ -232,5 +234,71 @@ describe('POST /sync/upload', () => {
     expect(ack.status).toBe('rejected');
     expect(ack.reason).toMatch(/IDEMPOTENCY_KEY_REUSE/);
     expect(await saleCount(tenantA, [key])).toBe(1);
+  });
+});
+
+describe('a refused op is said in the log', () => {
+  // A per-op refusal is an HTTP 200, so the request line alone says nothing.
+  // Until this line existed the reason lived only on the device that sent it.
+  let logged: FastifyInstance;
+  const lines: Record<string, unknown>[] = [];
+
+  beforeAll(async () => {
+    const stream = new Writable({
+      write(chunk, _enc, cb) {
+        for (const line of String(chunk).split('\n')) if (line.trim() !== '') lines.push(JSON.parse(line));
+        cb();
+      },
+    });
+    logged = await buildServer({
+      deps: h.deps,
+      jwtSecret: JWT_SECRET,
+      logger: { ...productionLoggerOptions('info'), stream } as never,
+    });
+  });
+  afterAll(async () => {
+    await logged.close();
+  });
+
+  async function send(ops: UploadOp[]) {
+    return logged.inject({
+      method: 'POST',
+      url: '/sync/upload',
+      headers: { authorization: `Bearer ${bearerA}` },
+      payload: { ops },
+    });
+  }
+
+  it('one warn line per refusal: kind, key, code and the reason — and nothing for an applied op', async () => {
+    lines.length = 0;
+    const good = uuidv7();
+    const refused = uuidv7();
+    const res = await send([
+      saleOp(good, 'R-LOG-1'),
+      saleOp(refused, 'R-LOG-2', { priceListCode: 'NO_SUCH_LIST' }),
+    ]);
+    expect((res.json().acks as UploadAck[]).map((a) => a.status)).toEqual(['applied', 'rejected']);
+
+    const said = lines.filter((l) => l['msg'] === 'sync upload refused');
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({
+      level: 40,
+      tenant_id: tenantA,
+      op_kind: 'sale.create',
+      key: refused,
+      code: 'PRECONDITION_FAILED',
+      reason: 'PRECONDITION_FAILED: no price list NO_SUCH_LIST in force',
+    });
+  });
+
+  it('carries no payload: not the receipt number, the amounts or the lines', async () => {
+    lines.length = 0;
+    await send([saleOp(uuidv7(), 'R-LOG-SECRET-9', { lines: [{ productId, qty: '0' }] })]);
+
+    const text = JSON.stringify(lines);
+    expect(lines.some((l) => l['msg'] === 'sync upload refused')).toBe(true);
+    expect(text).not.toContain('R-LOG-SECRET-9');
+    expect(text).not.toContain(productId);
+    expect(text).not.toContain('bearer');
   });
 });

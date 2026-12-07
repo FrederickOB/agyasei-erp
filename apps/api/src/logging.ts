@@ -14,6 +14,29 @@
  */
 import type { FastifyServerOptions } from 'fastify';
 
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+/** An id (kept), or a value: a quoted string or a number, date or amount (masked). */
+const ID_OR_VALUE = new RegExp(`(${UUID})|'[^']*'|"[^"]*"|\\d+(?:[.,:]\\d+)*`, 'gi');
+
+/**
+ * A refusal sentence, fit for a log line under the rule above: its first
+ * line only, ids and words kept, and every value masked — numbers (amounts,
+ * dates, quantities, receipt numbers) become `#`, quoted strings `…`.
+ *
+ * "sale.record.credit at <location id> is bounded at # minor units; this act
+ * is #" still says why a write is stuck, which is the point: a per-op refusal
+ * is an HTTP 200 carrying a rejected ack, so without this line the reason
+ * was visible only on the device that sent it.
+ */
+export function refusalForLog(reason: string, max = 300): string {
+  const line = reason.split('\n', 1)[0] ?? '';
+  return line
+    .replace(ID_OR_VALUE, (match: string, id: string | undefined) =>
+      id !== undefined ? id : match.startsWith("'") || match.startsWith('"') ? '…' : '#',
+    )
+    .slice(0, max);
+}
+
 export function pathOnly(url: string | undefined): string {
   if (!url) return '';
   const q = url.indexOf('?');
