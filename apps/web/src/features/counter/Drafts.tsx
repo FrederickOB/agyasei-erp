@@ -10,57 +10,11 @@
  *     the two things to do with it. Deleting asks twice in place — a draft is
  *     somebody's order, and there is no undo once it is gone.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { DraftSale } from '../../data/queries/drafts';
 import { Money } from '../../money/Money';
 import { Icon } from '../../ui/Icon';
-
-/** Focus into a sheet on open, Escape to close, focus back where it came from. */
-function useSheet(onClose: () => void): React.RefObject<HTMLDivElement> {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>('[data-autofocus], button')?.focus();
-    return () => before?.focus?.();
-  }, []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-  return ref;
-}
-
-function Sheet({
-  label,
-  title,
-  onClose,
-  children,
-}: {
-  readonly label: string;
-  readonly title: string;
-  readonly onClose: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
-  const ref = useSheet(onClose);
-  return (
-    <>
-      <div className="sheet-scrim" aria-hidden="true" onClick={onClose} />
-      <div ref={ref} className="modal-sheet" role="dialog" aria-modal="true" aria-label={label}>
-        <span className="sheet-grip" aria-hidden="true" />
-        <div className="modal-sheet-head">
-          <h2 className="modal-sheet-title">{title}</h2>
-          <button type="button" className="sheet-close pressable" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={20} />
-          </button>
-        </div>
-        {children}
-      </div>
-    </>
-  );
-}
+import { Sheet } from '../../ui/Sheet';
 
 export function SaveDraftSheet({
   lineCount,

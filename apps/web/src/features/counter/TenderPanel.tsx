@@ -24,6 +24,7 @@
  */
 import { useMemo, useState, type ReactNode } from 'react';
 import { compare, format, sub } from '@erp/money';
+import type { ApiCallOptions } from '../../data/api/client';
 import { settleTenders, type TenderDraft } from '../../data/mutations/checkout';
 import { lineTotalMinor, type CartPricing } from '../../data/pricing/cart-pricing';
 import type { CartLineRow } from '../../data/queries/cart';
@@ -35,6 +36,20 @@ import { parseMoneyOrNull } from '../../money/parse-input';
 import { suggestedTenders } from '../../money/quick-cash';
 import { formatQtyScaled } from '../../lib/quantity';
 import { Icon, type IconName } from '../../ui/Icon';
+import { Sheet } from '../../ui/Sheet';
+import { OpenAccountForm } from '../credit/CreditForms';
+import { CustomerPicker } from './CustomerPicker';
+
+/**
+ * What adding a customer from the counter needs. Present only for a session
+ * that may open credit accounts (`credit.account.manage`); the server checks
+ * that again, tenant-wide, and needs a connection to do it.
+ */
+export interface AddCustomerAccess {
+  readonly apiOptions: ApiCallOptions;
+  /** `credit.limit.change`: whether the new customer can be given a limit above 0. */
+  readonly canSetLimit: boolean;
+}
 
 export interface TenderSubmission {
   readonly tenders: readonly TenderDraft[];
@@ -70,6 +85,7 @@ export function TenderPanel({
   customers,
   canSellOnAccount,
   onAccountCeilingMinor = null,
+  addCustomer,
   onComplete,
   onBack,
   summaryLines,
@@ -92,6 +108,8 @@ export function TenderPanel({
    * only stops a clerk queuing a sale the server will refuse.
    */
   readonly onAccountCeilingMinor?: bigint | null;
+  /** Offer "Add new customer" in the customer list. Absent: not offered. */
+  readonly addCustomer?: AddCustomerAccess;
   readonly onComplete: (submission: TenderSubmission) => void;
   readonly onBack: () => void;
   /**
@@ -118,6 +136,18 @@ export function TenderPanel({
   );
   const [customerId, setCustomerId] = useState<string>('');
   const byId = useMemo(() => new Map(offered.map((m) => [m.id, m])), [offered]);
+  /** The name typed when "Add new customer" was chosen; null while the sheet is shut. */
+  const [adding, setAdding] = useState<string | null>(null);
+  // Customers added here exist at the office already, but reach this device's
+  // list only when sync brings them. Until then they are held here, so the one
+  // just added can be chosen — and stays chosen — straight away.
+  const [added, setAdded] = useState<readonly CreditCustomer[]>([]);
+  const pickable = useMemo(() => {
+    const extra = added.filter((a) => !customers.some((c) => c.id === a.id));
+    return extra.length === 0
+      ? customers
+      : [...customers, ...extra].sort((a, b) => a.name.localeCompare(b.name));
+  }, [customers, added]);
 
   const update = (key: number, patch: Partial<LineState>): void =>
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -348,21 +378,15 @@ export function TenderPanel({
                 ) : null}
 
                 {method?.isOnAccount === true ? (
-                  <label className="tender-field">
-                    <span>Customer</span>
-                    <select
-                      className="tender-customer"
+                  <div className="tender-field">
+                    <CustomerPicker
+                      label="Customer"
+                      customers={pickable}
                       value={customerId}
-                      onChange={(e) => setCustomerId(e.target.value)}
-                    >
-                      <option value="">Choose the customer…</option>
-                      {customers.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={setCustomerId}
+                      {...(addCustomer === undefined ? {} : { onAddNew: (typed: string) => setAdding(typed) })}
+                    />
+                  </div>
                 ) : null}
 
                 {lines.length > 1 ? (
@@ -412,6 +436,24 @@ export function TenderPanel({
           Complete sale
         </button>
       </div>
+
+      {adding !== null && addCustomer !== undefined ? (
+        <Sheet label="Add a new customer" title="Add a new customer" onClose={() => setAdding(null)}>
+          <div className="modal-sheet-body">
+            <OpenAccountForm
+              initialName={adding}
+              apiOptions={addCustomer.apiOptions}
+              canSetLimit={addCustomer.canSetLimit}
+              onOpened={(_accountId, c) => {
+                setAdded((list) => [...list, { id: c.id, code: c.code, name: c.name, phone: c.phone }]);
+                setCustomerId(c.id);
+                setAdding(null);
+              }}
+              onCancel={() => setAdding(null)}
+            />
+          </div>
+        </Sheet>
+      ) : null}
     </section>
   );
 }
