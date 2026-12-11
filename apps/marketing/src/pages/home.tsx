@@ -1,5 +1,5 @@
 import { ArrowRight, BookOpenCheck, Boxes, CloudOff, CreditCard, ShieldCheck, Smartphone, Store, Users } from 'lucide-react';
-import { Link } from 'react-router';
+import { DemoLink } from '@/components/demo-link';
 import { SyncVisual } from '@/components/sync-visual';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -66,9 +66,9 @@ export function HomePage() {
             </p>
             <div className="mt-8 flex flex-col gap-3 sm:flex-row">
               <Button asChild size="lg">
-                <Link to="/demo">
+                <DemoLink>
                   Ask for a demo <ArrowRight />
-                </Link>
+                </DemoLink>
               </Button>
               <Button asChild size="lg" variant="outline">
                 <a href="#features">See what it does</a>
@@ -133,9 +133,9 @@ export function HomePage() {
             <p className="mt-2 text-indigo-100">We will show you a sale, a credit payment and a stock transfer — then switch the network back on.</p>
           </div>
           <Button asChild size="lg" variant="secondary" className="bg-white text-indigo-700 hover:bg-indigo-50">
-            <Link to="/demo">
+            <DemoLink>
               Ask for a demo <ArrowRight />
-            </Link>
+            </DemoLink>
           </Button>
         </div>
       </section>

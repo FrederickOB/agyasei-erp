@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../src/App';
+import { ChunkBoundary } from '../src/components/chunk-boundary';
 import { DemoRequestError, submitDemoRequest } from '../src/lib/api';
 import { countries, demoEndpoint } from '../src/lib/site';
 import { DemoPage, validate } from '../src/pages/demo';
@@ -206,8 +207,29 @@ describe('routes', () => {
     ['/thanks', /we have your request/i],
     ['/privacy', /what we collect/i],
     ['/nowhere', /could not find that page/i],
-  ])('%s renders', (path, text) => {
+  ])('%s renders', async (path, text) => {
     wrap(<AppRoutes />, path);
-    expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+  });
+
+  it('/demo loads its own chunk, with its own query client', async () => {
+    wrap(<AppRoutes />, '/demo');
+    expect(await screen.findByRole('heading', { name: 'Ask for a demo' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /send request/i })).toBeTruthy();
+  });
+
+  it('a page whose code fails to load says so and offers a reload, instead of a blank page', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const Broken = lazy(() => Promise.reject(new TypeError('Failed to fetch dynamically imported module')));
+    render(
+      <ChunkBoundary resetKey="/demo">
+        <Suspense fallback={null}>
+          <Broken />
+        </Suspense>
+      </ChunkBoundary>,
+    );
+    expect((await screen.findByRole('alert')).textContent).toMatch(/did not load/);
+    expect(screen.getByRole('button', { name: /try again/i })).toBeTruthy();
+    quiet.mockRestore();
   });
 });

@@ -540,8 +540,10 @@ answer `202 { ok: true }`, so a bot learns nothing. Limits are 5 an hour per IP 
   >   no third-party requests, no cookies. The page carries a CSP built from `VITE_API_URL`
   >   (`form-action 'none'`, no `'unsafe-inline'`); `infra/render/build-marketing.mjs` refuses a
   >   non-https API and checks the built page for the CSP, inline script or style, and remote
-  >   loads. The trade-off against §4's "no JavaScript by default": the site needs JavaScript and
-  >   ships ~135 KB gzipped, so the form no longer works without it.
+  >   loads. The trade-off against §4's "no JavaScript by default": the site needs JavaScript, so
+  >   the form no longer works without it. To keep the first load small, every page but the home
+  >   page is its own chunk: ~100 KB gzipped to open the site, and the demo page's ~33 KB (the
+  >   form, its schema, React Query) only when a demo link is hovered, focused or opened.
 - **PWA:** new screens for `/onboard`, `/invite` and `/sign-in` (if D1 is A), a setup checklist
   on the Back Office home page, a Locations admin screen, QR codes on Devices, and automatic
   selection when a location has exactly one active price list.

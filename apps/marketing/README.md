@@ -13,6 +13,12 @@ React + TypeScript, built with Vite:
 
 No cookies, no analytics, no third-party requests, system fonts.
 
+**Code splitting.** The home page ships in the entry bundle; every other page is its own chunk
+(`src/lib/chunks.ts`, `React.lazy`). The demo page's chunk carries React Query, the schema and the
+form controls, and `DemoLink` starts fetching it when a link to it is hovered, focused or touched.
+If a chunk fails to load (offline, or a new deploy removed the old file), `ChunkBoundary` offers a
+reload instead of a blank page.
+
 ```bash
 pnpm dev:marketing                    # http://localhost:4321
 pnpm --filter @erp/marketing test

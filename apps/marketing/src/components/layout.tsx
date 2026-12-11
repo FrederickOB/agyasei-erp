@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import { useEffect } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { DemoLink } from '@/components/demo-link';
 import { Button } from '@/components/ui/button';
 import { PRODUCT_NAME } from '@/lib/site';
 import { cn } from '@/lib/utils';
@@ -42,9 +43,9 @@ export function Layout() {
             </NavLink>
             {pathname.startsWith('/demo') ? null : (
               <Button asChild size="sm">
-                <Link to="/demo">
+                <DemoLink>
                   Ask for a demo <ArrowRight />
-                </Link>
+                </DemoLink>
               </Button>
             )}
           </nav>
@@ -64,9 +65,9 @@ export function Layout() {
             </span>
           </div>
           <nav aria-label="Footer" className="flex gap-4">
-            <Link className="hover:text-foreground" to="/demo">
+            <DemoLink className="hover:text-foreground">
               Ask for a demo
-            </Link>
+            </DemoLink>
             <Link className="hover:text-foreground" to="/privacy">
               Privacy
             </Link>
