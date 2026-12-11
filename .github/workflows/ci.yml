@@ -96,6 +96,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: install Chromium
         run: pnpm --filter @erp/operator exec playwright install --with-deps chromium
+      # The e2e stack runs the API from source, but the API imports its
+      # workspace packages (@erp/sequence, @erp/money, …) from their dist/.
+      - name: build the API's workspace dependencies
+        run: pnpm exec turbo run build --filter=@erp/api^...
       - name: run
         run: pnpm --filter @erp/operator e2e
       - name: keep the report and traces when something fails
