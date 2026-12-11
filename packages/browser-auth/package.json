@@ -1,0 +1,25 @@
+{
+  "name": "@erp/browser-auth",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The browser's key ceremony, shared by the PWA and the operator console: a non-extractable P-256 key, ES256 JWS, DPoP proofs (RFC 9449) and the PKCE half of an OIDC code sign-in. WebCrypto only; no dependencies.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./webcrypto": { "types": "./dist/webcrypto.d.ts", "import": "./dist/webcrypto.js" },
+    "./dpop": { "types": "./dist/dpop.d.ts", "import": "./dist/dpop.js" },
+    "./pkce": { "types": "./dist/pkce.d.ts", "import": "./dist/pkce.js" }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.4"
+  }
+}

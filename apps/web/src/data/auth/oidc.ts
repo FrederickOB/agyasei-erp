@@ -8,20 +8,23 @@
  * the key that signs the DPoP proof on /auth/session, which binds the id_token
  * to THIS device. An id_token lifted from one tablet signs nobody in on another.
  *
- * Nothing from the id_token is trusted HERE — it is forwarded to our API,
- * which verifies it against the IdP's keys. The PWA reads no claim from it.
+ * The browser NAVIGATES to the IdP's hosted sign-in page and back; it never
+ * opens a connection to the IdP. The code that comes back is handed, with its
+ * PKCE verifier, to our API, which exchanges it at the token endpoint and
+ * verifies the id_token. So the page's CSP `connect-src` lists only our API
+ * and the sync service, and no IdP token ever sits in this page's memory.
  */
 import { authConfigResponse, type AuthConfigResponse } from '@erp/contracts';
-import { randomB64url, sha256B64url } from './webcrypto';
+import { prepareAuthorization, readAuthorizationCallback, PENDING_AUTHORIZATION_TTL_MS } from '@erp/browser-auth/pkce';
 
 export interface PendingSignIn {
   readonly state: string;
   readonly nonce: string;
   readonly verifier: string;
   readonly redirectUri: string;
-  readonly tokenEndpoint: string;
-  readonly clientId: string;
   readonly createdAtMs: number;
+  /** Where the person adds an authenticator app, if the server named one. */
+  readonly accountUrl?: string | null;
 }
 
 export type OidcConfig = NonNullable<AuthConfigResponse['oidc']>;
@@ -41,70 +44,14 @@ export async function prepareSignIn(
   redirectUri: string,
   nowMs: number = Date.now(),
 ): Promise<{ url: string; pending: PendingSignIn }> {
-  const verifier = randomB64url(32);
-  const challenge = await sha256B64url(verifier);
-  const state = randomB64url(16);
-  const nonce = `${deviceJkt}.${randomB64url(16)}`;
-  const url = new URL(config.authorizationEndpoint);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('client_id', config.clientId);
-  url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('scope', config.scope);
-  url.searchParams.set('state', state);
-  url.searchParams.set('nonce', nonce);
-  url.searchParams.set('code_challenge', challenge);
-  url.searchParams.set('code_challenge_method', 'S256');
   // A shared counter tablet: never silently reuse the previous clerk's IdP
   // session. Every sign-in is the person standing here.
-  url.searchParams.set('prompt', 'login');
-  return {
-    url: url.toString(),
-    pending: {
-      state,
-      nonce,
-      verifier,
-      redirectUri,
-      tokenEndpoint: config.tokenEndpoint,
-      clientId: config.clientId,
-      createdAtMs: nowMs,
-    },
-  };
+  const { url, pending } = await prepareAuthorization(config, deviceJkt, redirectUri, { prompt: 'login', nowMs });
+  return { url, pending: { ...pending, accountUrl: config.accountUrl ?? null } };
 }
 
-/** A pending sign-in older than this is refused: the IdP round trip is minutes, not hours. */
-export const PENDING_SIGN_IN_TTL_MS = 10 * 60 * 1000;
+export const PENDING_SIGN_IN_TTL_MS = PENDING_AUTHORIZATION_TTL_MS;
 
-/** Exchange the code at the IdP's token endpoint. Returns the id_token. */
-export async function exchangeCode(
-  callbackUrl: string,
-  pending: PendingSignIn,
-  fetchFn: typeof fetch = fetch,
-  nowMs: number = Date.now(),
-): Promise<string> {
-  const cb = new URL(callbackUrl);
-  const error = cb.searchParams.get('error');
-  if (error) throw new Error(`the sign-in provider refused: ${error}`);
-  if (cb.searchParams.get('state') !== pending.state) {
-    // A callback this tab did not start — CSRF or a stale tab. Refused.
-    throw new Error('this sign-in was not started on this device');
-  }
-  if (nowMs - pending.createdAtMs > PENDING_SIGN_IN_TTL_MS) throw new Error('the sign-in took too long — start again');
-  const code = cb.searchParams.get('code');
-  if (!code) throw new Error('the sign-in provider returned no code');
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code,
-    redirect_uri: pending.redirectUri,
-    client_id: pending.clientId,
-    code_verifier: pending.verifier,
-  });
-  const res = await fetchFn(pending.tokenEndpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-  if (!res.ok) throw new Error(`the sign-in provider would not issue a token (${res.status})`);
-  const json = (await res.json()) as { id_token?: unknown };
-  if (typeof json.id_token !== 'string') throw new Error('the sign-in provider returned no id_token');
-  return json.id_token;
+export function readCallback(callbackUrl: string, pending: PendingSignIn, nowMs: number = Date.now()): string {
+  return readAuthorizationCallback(callbackUrl, pending, nowMs);
 }

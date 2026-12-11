@@ -38,7 +38,10 @@ import {
 } from '@erp/db';
 import {
   assignRoleInput,
+  createLocationInput,
   createRoleInput,
+  deactivateLocationInput,
+  updateLocationInput,
   createUserInput,
   deleteRoleInput,
   endAssignmentInput,
@@ -46,25 +49,35 @@ import {
   revokeDeviceInput,
   setDeviceScopeInput,
   setDeviceStatusInput,
+  reissueUserInviteInput,
   setUserStatusInput,
   updateRoleInput,
   updateUserInput,
 } from '@erp/contracts';
 import type { Queryable } from '../db.js';
+import { createLocation, deactivationBlocker } from '../locations.js';
 import { recordIdentityEvent } from '../identity/audit.js';
+import { IdpLinkFailed, linkOrCreateIdentity } from '../identity/idp/link.js';
+import { issueStaffInvite } from '../identity/invite.js';
 import {
   ENROLMENT_CODE_TTL_S,
   displayEnrolmentCode,
   generateEnrolmentCode,
   hashEnrolmentCode,
 } from '../identity/enrolment-code.js';
-import { runIdempotent, type JsonValue } from '../pipeline.js';
+import { runIdempotent, writeAlreadyRecorded, type JsonValue } from '../pipeline.js';
 import { DENY, permissionState, type PermissionState } from '../permissions.js';
-import { router, tenantProcedure, type Context } from '../trpc.js';
+import { router, tenantProcedure, type ApiDeps, type Context } from '../trpc.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** `${PUBLIC_WEB_URL}/#enrol=XXXX-XXXX` — read by the PWA's enrol screen. */
+export function enrolLink(publicWebUrl: string, displayCode: string): string {
+  const base = publicWebUrl.endsWith('/') ? publicWebUrl.slice(0, -1) : publicWebUrl;
+  return `${base}/#enrol=${encodeURIComponent(displayCode)}`;
+}
 
 function forbid(prefix: string, message: string): never {
   throw new TRPCError({ code: 'FORBIDDEN', message: `${prefix}: ${message}` });
@@ -143,6 +156,65 @@ async function rolePermissions(tx: Queryable, roleId: string): Promise<{ isOwner
   return { isOwner: false, perms: perms.rows.map((p) => ({ code: p.permission_code, bound: p.bound })) };
 }
 
+/**
+ * Bring the IdP subject in line with the user's CURRENT status (D4 rule 2).
+ *
+ *  - Not ACTIVE here, and ACTIVE in no other tenant → deactivate at the IdP.
+ *  - Not ACTIVE here, but ACTIVE elsewhere → leave it: this tenant cannot lock
+ *    a person out of another tenant.
+ *  - ACTIVE here, and held by NO other tenant → reactivate at the IdP (a no-op
+ *    if it was never deactivated).
+ *  - ACTIVE here, but held elsewhere → leave it: this tenant cannot undo a
+ *    deactivation made for another tenant's reasons, or by an operator.
+ *
+ * Reads the status AFTER the write committed, so a replay or a racing change
+ * acts on what is true now. Any failure — the IdP down, or the check refusing
+ * — leaves the IdP subject exactly as it is. Tenant access is decided by
+ * user_account.status, which sign-in checks on every request and which has
+ * already changed.
+ */
+async function syncIdpStatus(ctx: AdminCtx, userId: string): Promise<void> {
+  const idp = ctx.deps.idp;
+  if (!idp) return;
+  const tenantId = ctx.identity.tenantId;
+  const log = (outcome: string): void => ctx.deps.idpLog?.({ op: 'status', tenantId, userId, outcome });
+  let row: { subject: string; active: boolean; heldElsewhere: boolean } | null;
+  try {
+    row = await ctx.deps.runner.withTenant(tenantId, async (tx) => {
+      const u = await tx.query<{ subject_issuer: string | null; subject_ref: string | null; status: string }>(
+        `select subject_issuer, subject_ref, status from app.user_account where id = $1 and deleted_at is null`,
+        [userId],
+      );
+      const r = u.rows[0];
+      if (!r?.subject_ref || r.subject_issuer !== idp.issuer) return null;
+      const active = r.status === 'ACTIVE';
+      // Deactivating asks "ACTIVE anywhere else?"; reactivating asks "held AT
+      // ALL anywhere else?" — the stricter question for the riskier act.
+      const other = await tx.query<{ v: boolean }>(
+        `select platform.subject_held_elsewhere($1, $2, $3) as v`,
+        [r.subject_issuer, r.subject_ref, !active],
+      );
+      return { subject: r.subject_ref, active, heldElsewhere: other.rows[0]?.v !== false };
+    });
+  } catch {
+    log('failed');
+    return;
+  }
+  if (!row) return log('skipped');
+  if (row.heldElsewhere) return log('kept_shared');
+  try {
+    if (row.active) {
+      await idp.reactivate(row.subject);
+      log('reactivated');
+    } else {
+      await idp.deactivate(row.subject);
+      log('deactivated');
+    }
+  } catch {
+    log('failed');
+  }
+}
+
 /** §2.4 rule 3: the granter must cover `perms` at every location in `locations`. */
 function assertCovers(state: PermissionState, perms: readonly GrantedPermission[], locations: readonly string[]): void {
   for (const p of perms) {
@@ -191,6 +263,7 @@ function requireSomeAdmin(state: PermissionState): void {
     'admin.device.enrol',
     'admin.device.revoke',
     'admin.device.scope.manage',
+    'admin.location.manage',
   ].some((c) => state.holdsAnywhere(c));
   if (!any) forbid(DENY.notHeld, 'no administration capability is held');
 }
@@ -205,7 +278,7 @@ function requireSomeAdmin(state: PermissionState): void {
  * handed to the handler — which then asks for the exact capability it needs,
  * at the exact node it needs it, synchronously against that snapshot.
  */
-const adminProcedure = tenantProcedure.use(async ({ ctx, next }) => {
+export const adminProcedure = tenantProcedure.use(async ({ ctx, next }) => {
   const state = await permissionState({ ...ctx, identity: ctx.identity! });
   requireSomeAdmin(state);
   return next({ ctx: { ...ctx, identity: ctx.identity!, permissions: state } });
@@ -241,15 +314,206 @@ export const adminRouter = router({
     });
   }),
 
-  /** The tenant's location tree, for scope pickers. */
-  locations: adminProcedure.query(async ({ ctx }) => {
-    return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
-      const r = await tx.query<{ id: string; code: string; name: string; kind: string; parent_id: string | null }>(
-        `select id, code, name, kind, parent_id from app.location
-          where deleted_at is null order by code`,
+  // ======================================================================
+  // Locations (onboarding proposal §3.4, PR D)
+  // ======================================================================
+
+  locations: router({
+    /** The tenant's location tree, for scope pickers and the Locations screen. */
+    list: adminProcedure.query(async ({ ctx }) => {
+      return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        const r = await tx.query<{
+          id: string;
+          code: string;
+          name: string;
+          kind: string;
+          parent_id: string | null;
+          is_active: boolean;
+          location_type_id: string | null;
+          timezone: string;
+        }>(
+          `select id, code, name, kind, parent_id, is_active, location_type_id, timezone
+             from app.location where deleted_at is null order by code`,
+        );
+        return r.rows.map((l) => ({
+          id: l.id,
+          code: l.code,
+          name: l.name,
+          kind: l.kind,
+          parentId: l.parent_id,
+          isActive: l.is_active,
+          locationTypeId: l.location_type_id,
+          timezone: l.timezone,
+        }));
+      });
+    }),
+
+    /** The tenant's own words for its kinds of place (Branch, Warehouse…). */
+    types: adminProcedure.query(async ({ ctx }) => {
+      return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        const r = await tx.query<{ id: string; code: string; name: string }>(
+          `select id, code, name from app.location_type where deleted_at is null order by name`,
+        );
+        return r.rows;
+      });
+    }),
+
+    /**
+     * Add a branch, warehouse or region. Tenant-wide `admin.location.manage`:
+     * a new node changes what every device under its parent syncs, so it is
+     * not a local act.
+     */
+    create: adminProcedure.input(createLocationInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.location.manage');
+      const result = await runIdempotent<JsonValue>(
+        pipelineDeps(ctx),
+        ctx.identity,
+        envelope('admin.location.create', input),
+        input,
+        async () => {
+          const id = deterministicUuid(input.idempotencyKey, 'location');
+          return {
+            response: { locationId: id },
+            apply: async (atx) => {
+              const created = await createLocation(atx, ctx.deps.clock, {
+                tenantId: ctx.identity.tenantId,
+                id,
+                writeId: input.idempotencyKey,
+                code: input.code,
+                name: input.name,
+                kind: input.kind,
+                parentId: input.parentId,
+                locationTypeId: input.locationTypeId,
+              });
+              await audit(ctx, atx, input.idempotencyKey, {
+                action: 'location.create',
+                permissionUsed: 'admin.location.manage',
+                subjectTable: 'location',
+                subjectId: id,
+                after: {
+                  code: input.code,
+                  name: input.name,
+                  kind: input.kind,
+                  parentId: input.parentId,
+                  transitId: created.transitId,
+                  sequenceKeys: [...created.sequenceKeys],
+                },
+              });
+            },
+          };
+        },
       );
-      return r.rows.map((l) => ({ id: l.id, code: l.code, name: l.name, kind: l.kind, parentId: l.parent_id }));
-    });
+      const response = result.response as { locationId: string };
+      return { locationId: response.locationId };
+    }),
+
+    /** Rename, recode or retype a location. Its place in the tree is unchanged. */
+    update: adminProcedure.input(updateLocationInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.location.manage');
+      await runIdempotent<JsonValue>(pipelineDeps(ctx), ctx.identity, envelope('admin.location.update', input), input, async (tx) => {
+        const found = await tx.query<{ code: string; name: string; kind: string; location_type_id: string | null }>(
+          `select code, name, kind, location_type_id from app.location where id = $1 and deleted_at is null`,
+          [input.locationId],
+        );
+        const before = found.rows[0];
+        if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such location' });
+        if (before.kind === 'TRANSIT') {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'a transit node follows its location — edit the location instead' });
+        }
+        if (input.locationTypeId !== undefined && input.locationTypeId !== null) {
+          if (before.kind === 'GROUP') throw new TRPCError({ code: 'BAD_REQUEST', message: 'a group has no location type' });
+          const t = await tx.query(`select 1 from app.location_type where id = $1 and deleted_at is null`, [input.locationTypeId]);
+          if (t.rows.length === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such location type' });
+        }
+        if (input.code !== undefined && input.code !== before.code) {
+          // The transit node's code follows (TRA-<code>), so both must be free
+          // of every location but this one and its own transit node.
+          const clash = await tx.query(
+            `select 1 from app.location
+              where code in ($1, 'TRA-' || $1) and id <> $2
+                and not (kind = 'TRANSIT' and parent_id = $2) and deleted_at is null`,
+            [input.code, input.locationId],
+          );
+          if (clash.rows.length > 0) throw new TRPCError({ code: 'CONFLICT', message: `the code ${input.code} is already used by another location` });
+        }
+        const after = {
+          code: input.code ?? before.code,
+          name: input.name ?? before.name,
+          locationTypeId: input.locationTypeId === undefined ? before.location_type_id : input.locationTypeId,
+        };
+        return {
+          response: { locationId: input.locationId },
+          apply: async (atx) => {
+            await atx.query(
+              `update app.location
+                  set code = $2, name = $3, location_type_id = $4, write_id = $5, hlc = $6, updated_at = transaction_timestamp()
+                where id = $1`,
+              [input.locationId, after.code, after.name, after.locationTypeId, input.idempotencyKey, ctx.deps.clock.next()],
+            );
+            // Its transit node keeps its name and code in step (createLocation's shape).
+            await atx.query(
+              `update app.location
+                  set code = 'TRA-' || $2, name = $3 || ' — in transit', write_id = $4, hlc = $5, updated_at = transaction_timestamp()
+                where parent_id = $1 and kind = 'TRANSIT' and deleted_at is null`,
+              [input.locationId, after.code, after.name, input.idempotencyKey, ctx.deps.clock.next()],
+            );
+            await audit(ctx, atx, input.idempotencyKey, {
+              action: 'location.update',
+              permissionUsed: 'admin.location.manage',
+              subjectTable: 'location',
+              subjectId: input.locationId,
+              before: { code: before.code, name: before.name, locationTypeId: before.location_type_id },
+              after,
+            });
+          },
+        };
+      });
+      return { locationId: input.locationId };
+    }),
+
+    /**
+     * Stop using a location. Refused while stock is on hand there, a till is
+     * open there, or active locations sit under it. Its history stays; its
+     * transit node is deactivated with it.
+     */
+    deactivate: adminProcedure.input(deactivateLocationInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.location.manage');
+      await runIdempotent<JsonValue>(pipelineDeps(ctx), ctx.identity, envelope('admin.location.deactivate', input), input, async (tx) => {
+        const found = await tx.query<{ kind: string; is_active: boolean }>(
+          `select kind, is_active from app.location where id = $1 and deleted_at is null`,
+          [input.locationId],
+        );
+        const loc = found.rows[0];
+        if (!loc) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such location' });
+        if (loc.kind === 'TRANSIT') {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'a transit node follows its location — deactivate the location instead' });
+        }
+        const blocker = await deactivationBlocker(tx, input.locationId);
+        if (blocker !== null) {
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `This location cannot be deactivated: ${blocker}.` });
+        }
+        return {
+          response: { locationId: input.locationId },
+          apply: async (atx) => {
+            await atx.query(
+              `update app.location
+                  set is_active = false, write_id = $2, hlc = $3, updated_at = transaction_timestamp()
+                where (id = $1 or (parent_id = $1 and kind = 'TRANSIT')) and is_active`,
+              [input.locationId, input.idempotencyKey, ctx.deps.clock.next()],
+            );
+            await audit(ctx, atx, input.idempotencyKey, {
+              action: 'location.deactivate',
+              permissionUsed: 'admin.location.manage',
+              subjectTable: 'location',
+              subjectId: input.locationId,
+              before: { isActive: loc.is_active },
+              after: { isActive: false },
+            });
+          },
+        };
+      });
+      return { locationId: input.locationId };
+    }),
   }),
 
   // ======================================================================
@@ -269,8 +533,10 @@ export const adminRouter = router({
           display_name: string;
           status: string;
           subject_ref: string | null;
+          email: string | null;
+          phone: string | null;
         }>(
-          `select id, username, display_name, status, subject_ref
+          `select id, username, display_name, status, subject_ref, email, phone
              from app.user_account where deleted_at is null order by display_name, username`,
         );
         const assignments = await tx.query<{
@@ -308,6 +574,8 @@ export const adminRouter = router({
           status: u.status,
           linkedToIdentityProvider: u.subject_ref !== null,
           subjectRef: u.subject_ref,
+          email: u.email,
+          phone: u.phone,
           openSessions: openSessions.get(u.id) ?? 0,
           assignments: assignments.rows
             .filter((a) => a.user_id === u.id)
@@ -328,13 +596,61 @@ export const adminRouter = router({
 
     create: adminProcedure.input(createUserInput).mutation(async ({ ctx, input }) => {
       ctx.permissions.requireTenantWide('admin.user.manage');
-      const issuer = ctx.identityService?.oidcIssuer() ?? null;
+      const idp = ctx.deps.idp;
+      const issuer = idp?.issuer ?? ctx.identityService?.oidcIssuer() ?? null;
       if (input.subjectRef !== undefined && issuer === null) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message: 'no identity provider is configured on this server, so a user cannot be linked to one',
         });
       }
+      const tenantId = ctx.identity.tenantId;
+      const email = input.email ?? null;
+      const phone = input.phone ?? null;
+
+      // ── The sign-in identity, found or created at the IdP (D4) ──────────
+      // BEFORE the write and OUTSIDE any transaction: a network call never
+      // holds a pooled connection or an open transaction. A retry of a
+      // request that already applied is answered by runIdempotent's replay
+      // below and never reaches the IdP twice.
+      let subjectRef: string | null = input.subjectRef ?? null;
+      if (idp && subjectRef === null) {
+        const fresh = await ctx.deps.runner.withTenant(tenantId, async (tx) => {
+          if (await writeAlreadyRecorded(tx, input.idempotencyKey)) return false;
+          const clash = await tx.query(
+            `select 1 from app.user_account where username = $1 and deleted_at is null`,
+            [input.username],
+          );
+          if (clash.rows.length > 0) throw new TRPCError({ code: 'CONFLICT', message: `username ${input.username} is taken` });
+          return true;
+        });
+        if (fresh) {
+          try {
+            const linked = await linkOrCreateIdentity(idp, {
+              tenantId,
+              username: input.username,
+              displayName: input.displayName,
+              email,
+              phone,
+            });
+            subjectRef = linked.subject;
+            // The outcome goes to the SERVER log only. Returning it, or putting
+            // it in the tenant's audit trail, would tell this tenant whether the
+            // person already uses the platform elsewhere (D4 rule 1).
+            ctx.deps.idpLog?.({ op: 'link', tenantId, userId: null, outcome: linked.outcome });
+          } catch (err) {
+            const cause = err instanceof IdpLinkFailed ? err.cause_ : 'unavailable';
+            ctx.deps.idpLog?.({ op: 'link', tenantId, userId: null, outcome: `failed:${cause}` });
+            // ONE message for every cause, so squatted / ambiguous / down are
+            // indistinguishable to the caller.
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: err instanceof IdpLinkFailed ? err.message : new IdpLinkFailed('unavailable').message,
+            });
+          }
+        }
+      }
+
       const result = await runIdempotent<JsonValue>(
         pipelineDeps(ctx),
         ctx.identity,
@@ -346,13 +662,15 @@ export const adminRouter = router({
             [input.username],
           );
           if (clash.rows.length > 0) throw new TRPCError({ code: 'CONFLICT', message: `username ${input.username} is taken` });
-          if (input.subjectRef !== undefined) {
+          if (subjectRef !== null) {
+            // Same tenant only — RLS scopes this read, so it says nothing
+            // about any other tenant.
             const linked = await tx.query(
               `select 1 from app.user_account where subject_issuer = $1 and subject_ref = $2 and deleted_at is null`,
-              [issuer, input.subjectRef],
+              [issuer, subjectRef],
             );
             if (linked.rows.length > 0) {
-              throw new TRPCError({ code: 'CONFLICT', message: 'that sign-in identity is already linked to a user here' });
+              throw new TRPCError({ code: 'CONFLICT', message: 'that person already has a user here' });
             }
           }
           const userId = deterministicUuid(input.idempotencyKey, 'user');
@@ -361,13 +679,15 @@ export const adminRouter = router({
             apply: async (atx) => {
               await atx.query(
                 `insert into app.user_account
-                   (tenant_id, id, write_id, hlc, username, display_name, status, subject_issuer, subject_ref)
-                 values ($1,$2,$3,$4,$5,$6,'ACTIVE',$7,$8)`,
+                   (tenant_id, id, write_id, hlc, username, display_name, status, subject_issuer, subject_ref, email, phone)
+                 values ($1,$2,$3,$4,$5,$6,'ACTIVE',$7,$8,$9,$10)`,
                 [
                   ctx.identity.tenantId, userId, input.idempotencyKey, ctx.deps.clock.next(),
                   input.username, input.displayName,
-                  input.subjectRef === undefined ? null : issuer,
-                  input.subjectRef ?? null,
+                  subjectRef === null ? null : issuer,
+                  subjectRef,
+                  email,
+                  phone,
                 ],
               );
               await audit(ctx, atx, input.idempotencyKey, {
@@ -375,13 +695,56 @@ export const adminRouter = router({
                 permissionUsed: 'admin.user.manage',
                 subjectTable: 'user_account',
                 subjectId: userId,
-                after: { username: input.username, displayName: input.displayName, linked: input.subjectRef !== undefined },
+                // `linked` only — never whether the identity already existed (D4 rule 1).
+                after: { username: input.username, displayName: input.displayName, linked: subjectRef !== null },
               });
             },
           };
         },
       );
-      return result.response as { userId: string };
+      const { userId } = result.response as { userId: string };
+      // A person with no email of their own gets a set-up link from this
+      // admin instead (D4). Whether an email was given is something the
+      // caller already knows, so the link says nothing about other tenants.
+      // The token is issued in its own transaction, never stored in the
+      // write's replayable response: a retry issues a fresh link.
+      const setupLink =
+        idp && input.subjectRef === undefined && email === null && subjectRef !== null
+          ? await issueStaffSetupLink(ctx, userId)
+          : null;
+      return { userId, setupLink };
+    }),
+
+    /**
+     * A fresh set-up link for a person who has never signed in and has no
+     * email of their own. Supersedes the last. Email identities never get one:
+     * their set-up code goes only to their mailbox (D4).
+     */
+    reissueInvite: adminProcedure.input(reissueUserInviteInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.user.manage');
+      const idp = ctx.deps.idp;
+      if (!idp) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'no identity provider is configured on this server' });
+      if (!ctx.deps.publicWebUrl) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'set-up links are not configured on this server (PUBLIC_WEB_URL)' });
+      }
+      const eligible = await ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        const r = await tx.query<{ status: string; subject_issuer: string | null; email: string | null; ever: boolean }>(
+          `select u.status, u.subject_issuer, u.email,
+                  exists (select 1 from app.device_session s where s.user_id = u.id) as ever
+             from app.user_account u where u.id = $1 and u.deleted_at is null`,
+          [input.userId],
+        );
+        const u = r.rows[0];
+        if (!u) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such user' });
+        if (u.status !== 'ACTIVE') return 'this person is not active';
+        if (u.subject_issuer !== idp.issuer) return 'this person has no sign-in at the identity provider yet';
+        if (u.email !== null) return 'this person sets up their sign-in from the email the identity provider sent them';
+        if (u.ever) return 'this person has already signed in — they reset their own sign-in from the sign-in page';
+        return null;
+      });
+      if (eligible !== null) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: eligible });
+      const setupLink = await issueStaffSetupLink(ctx, input.userId);
+      return { userId: input.userId, setupLink };
     }),
 
     update: adminProcedure.input(updateUserInput).mutation(async ({ ctx, input }) => {
@@ -501,6 +864,11 @@ export const adminRouter = router({
           },
         };
       });
+      // Tenant access is already gone: user_account.status is checked on
+      // every sign-in, refresh and request, and the sessions are revoked
+      // above. What follows is defence in depth at the IdP, after commit, and
+      // its result is never returned (D4 rule 1).
+      await syncIdpStatus(ctx, input.userId);
       return { userId: input.userId, status: input.status };
     }),
 
@@ -955,11 +1323,19 @@ export const adminRouter = router({
         },
       );
       const response = result.response as { codeId: string; expiresAt: string };
+      const shown = result.replayed ? null : displayEnrolmentCode(code);
       return {
         codeId: response.codeId,
         expiresAt: response.expiresAt,
         /** Null on a replay: the plaintext existed once and was not stored. */
-        code: result.replayed ? null : displayEnrolmentCode(code),
+        code: shown,
+        /**
+         * The same code as a link the screen turns into a QR code locally.
+         * In the FRAGMENT, which a browser never sends: the static host that
+         * serves the app never sees the code in its access log. Null on a
+         * replay, and when this server has no PUBLIC_WEB_URL.
+         */
+        enrolUrl: shown !== null && ctx.deps.publicWebUrl ? enrolLink(ctx.deps.publicWebUrl, shown) : null,
       };
     }),
 
@@ -1140,4 +1516,24 @@ async function validateCodes(tx: Queryable, codes: readonly string[]): Promise<v
   if (unknown.length > 0) {
     forbid(DENY.unknownCode, `not in the platform catalogue: ${unknown.join(', ')}`);
   }
+}
+
+/** Issue a staff set-up link in its own transaction. Null when PUBLIC_WEB_URL is not configured. */
+async function issueStaffSetupLink(
+  ctx: { deps: ApiDeps; identity: { tenantId: string; userId: string } },
+  userId: string,
+): Promise<{ url: string; expiresAt: string } | null> {
+  const base = ctx.deps.publicWebUrl;
+  if (!base) return null;
+  const issued = await ctx.deps.runner.withTenant(ctx.identity.tenantId, (tx: Queryable) =>
+    issueStaffInvite(tx, ctx.deps.clock, {
+      tenantId: ctx.identity.tenantId,
+      userId,
+      issuedBy: { kind: 'user', ref: ctx.identity.userId },
+    }),
+  );
+  return {
+    url: `${base.endsWith('/') ? base.slice(0, -1) : base}/invite?token=${issued.token}`,
+    expiresAt: new Date(issued.expiresAt).toISOString(),
+  };
 }

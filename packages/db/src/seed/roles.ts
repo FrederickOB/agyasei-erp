@@ -101,7 +101,7 @@ export interface TemplateRole {
 }
 
 /** Counter and yard staff: sell, look stock up, receive a transfer. */
-const COUNTER_STAFF: TemplateRole = {
+export const COUNTER_STAFF: TemplateRole = {
   ref: 'counter_staff',
   name: 'Counter & yard staff',
   description:
@@ -132,7 +132,7 @@ const COUNTER_STAFF: TemplateRole = {
 };
 
 /** Outlet manager / supervisor: the counter set, plus the local controls. */
-const OUTLET_MANAGER: TemplateRole = {
+export const OUTLET_MANAGER: TemplateRole = {
   ref: 'outlet_manager',
   name: 'Outlet manager',
   description:
@@ -256,7 +256,7 @@ const HEAD_OF_OPERATIONS: TemplateRole = {
  * hold — sale.record, stock.adjust — because segregation of duties is the
  * whole reason this is a separate role.
  */
-const ACCOUNTS: TemplateRole = {
+export const ACCOUNTS: TemplateRole = {
   ref: 'accounts',
   name: 'Accounts',
   description:

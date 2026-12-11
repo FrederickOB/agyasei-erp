@@ -78,6 +78,8 @@ describe('identityFromEnv in production', () => {
     ['signing keys that are not JSON', { ERP_SIGNING_JWKS: 'not-json-secret-material' }, 'ERP_SIGNING_JWKS'],
     ['no OIDC provider', { OIDC_ISSUER: undefined }, 'OIDC_ISSUER'],
     ['no OIDC client', { OIDC_CLIENT_ID: undefined }, 'OIDC_CLIENT_ID'],
+    ['a subject issuer that is not a URL', { OIDC_SUBJECT_ISSUER: 'not-json-secret-material' }, 'OIDC_SUBJECT_ISSUER'],
+    ['an account page that is not a URL', { OIDC_ACCOUNT_URL: 'not-json-secret-material' }, 'OIDC_ACCOUNT_URL'],
   ])('refuses %s, naming the variable and never the value', async (_label, over, variable) => {
     const message = await refusal({ ...(await full()), ...over });
     expect(message).not.toBe('(started)');

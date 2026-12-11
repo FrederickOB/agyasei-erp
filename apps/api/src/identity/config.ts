@@ -16,6 +16,14 @@
  *   OIDC_ID_TOKEN_ALGS      comma list, default "ES256,EdDSA"; HS-family and none refused
  *   OIDC_JWKS_URI           optional override of the discovered jwks_uri
  *   OIDC_SCOPE              default "openid profile"
+ *   OIDC_SUBJECT_ISSUER     optional: the namespace user subjects are RECORDED
+ *                           under, when it differs from OIDC_ISSUER — set it to
+ *                           the OLD issuer when the same IdP moves to a custom
+ *                           sign-in domain, so existing users keep signing in.
+ *                           Never accepted in a token; only OIDC_ISSUER is.
+ *   OIDC_ACCOUNT_URL        optional: the IdP page where a person manages their
+ *                           own sign-in (adds an authenticator app). Zitadel:
+ *                           <issuer>/ui/console/users/me
  *   LEASE_FULL_HOURS        T, default 72; ceiling 336 (14 days), refused above
  *   LEASE_GRACE_HOURS       default 24
  *
@@ -31,6 +39,7 @@ import { generatePrivateJwk, keyRingFromJwks, parseJwksEnv, type KeyRing } from 
 import { leasePolicy } from './lease.js';
 import { DEFAULT_ID_TOKEN_ALGS, createIdTokenVerifier, type OidcConfig } from './oidc.js';
 import { createIdentityService, type IdentityService } from './service.js';
+import type { IdpAdminClient } from './idp/types.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -41,6 +50,10 @@ export interface IdentityEnvResult {
   readonly publicUrl: string;
   readonly issuer: string;
   readonly oidcConfigured: boolean;
+  /** The token signing ring — the operator plane mints its own audience with it. */
+  readonly signing: KeyRing;
+  /** The tenant OIDC client's config; the operator client reuses issuer, algs and namespace. */
+  readonly oidcConfig: OidcConfig | undefined;
 }
 
 function isProduction(env: Env): boolean {
@@ -68,7 +81,7 @@ async function loadRing(env: Env, name: string, devFile: string | undefined, dev
 
 export async function identityFromEnv(
   env: Env,
-  deps: { runner: TenantRunner; preTenant: PreTenantRunner; clock: HlcClock },
+  deps: { runner: TenantRunner; preTenant: PreTenantRunner; clock: HlcClock; idp?: IdpAdminClient | undefined },
   devDefaults: { issuer: string; keysFile?: string } = { issuer: 'http://localhost:3001' },
 ): Promise<IdentityEnvResult> {
   const prod = isProduction(env);
@@ -101,6 +114,8 @@ export async function identityFromEnv(
       algorithms: algs,
       jwksUri: env['OIDC_JWKS_URI'],
       scope: env['OIDC_SCOPE'] ?? 'openid profile',
+      subjectIssuer: optionalUrl(env, 'OIDC_SUBJECT_ISSUER'),
+      accountUrl: optionalUrl(env, 'OIDC_ACCOUNT_URL'),
     };
     oidc = { config, verifier: createIdTokenVerifier(config) };
   } else if (prod) {
@@ -120,6 +135,27 @@ export async function identityFromEnv(
     leaseKeys,
     leasePolicy: policy,
     oidc,
+    idp: deps.idp,
   });
-  return { identity, devJwtSecret: prod ? undefined : devJwtSecret ?? 'dev-secret-change-me', publicUrl, issuer, oidcConfigured: oidc !== undefined };
+  return {
+    identity,
+    devJwtSecret: prod ? undefined : devJwtSecret ?? 'dev-secret-change-me',
+    publicUrl,
+    issuer,
+    oidcConfigured: oidc !== undefined,
+    signing,
+    oidcConfig: oidc?.config,
+  };
+}
+
+/** An optional absolute URL from the environment; a malformed one refuses to start. */
+function optionalUrl(env: Env, key: string): string | undefined {
+  const v = env[key]?.trim();
+  if (!v) return undefined;
+  try {
+    new URL(v);
+  } catch {
+    throw new Error(`${key} is not an absolute URL`);
+  }
+  return v;
 }

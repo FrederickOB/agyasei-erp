@@ -298,6 +298,23 @@ export function syncHealthJob(opts: { thresholds: Omit<Thresholds, 'selfJob'>; d
   });
 }
 
+/**
+ * Deletes demo requests past their `purge_after` (a year by default, 0039).
+ * Platform data, no tenant: one call to the purge function, which is the only
+ * delete path erp_jobs holds.
+ */
+export function leadPurgeJob(): JobDefinition {
+  return defineJob({
+    name: 'leads.purge_expired',
+    description: 'Delete demo requests past their retention date (platform.purge_demo_requests).',
+    intervalSeconds: 86_400,
+    async run(ctx) {
+      const r = await ctx.ops.query<{ purged: number }>(`select platform.purge_demo_requests() as purged`);
+      return { summary: { purged: r.rows[0]?.purged ?? 0 } };
+    },
+  });
+}
+
 export interface BuiltinJobsConfig {
   readonly thresholds: Omit<Thresholds, 'selfJob'>;
   readonly deviceLookbackDays: number;
@@ -313,5 +330,6 @@ export function builtinJobs(cfg: BuiltinJobsConfig): JobDefinition[] {
     tableDigestJob({ name: 'ops.table_digest_full', scope: 'all', intervalSeconds: 86_400, retentionDays: cfg.digestRetentionDays }),
     lostWriteControlJob({ lookbackDays: cfg.lostWriteLookbackDays }),
     syncHealthJob({ thresholds: cfg.thresholds, deviceLookbackDays: cfg.deviceLookbackDays }),
+    leadPurgeJob(),
   ];
 }

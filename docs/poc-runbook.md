@@ -101,6 +101,28 @@ Each is `postgresql://<user>:<password>@<host>:<port>/postgres`, with **no** `ss
     `OIDC_ID_TOKEN_ALGS=RS256` to the API's Fly secrets. That is a deviation from §2.2 and must not
     reach production.
 4. **Users →** your user → copy its **User ID**. That is your `sub`, used in step 8.
+5. **Sign-in settings** — on the organisation (**Organization → Settings**, or **Default Settings**
+   for the instance). The sign-in page is Zitadel's own, hosted at your instance's hostname
+   (decision D1); our app never sees a password or a code.
+   - **Login behaviour:** username + password **on**; **register** (self-registration) **off**;
+     external identity providers **off**; **Force MFA off**. The API enforces the second factor
+     itself, per role (next point), so Zitadel needs no blanket rule.
+   - **Second factor:** **TOTP** (an authenticator app) on. Leave email and SMS codes off:
+     02-security §2.2 names TOTP. The API refuses to sign in anyone who holds a sensitive
+     permission — with the shipped roles, **everyone, counter staff included** (they close the
+     till) — unless the token says two factors were used. Each person adds an authenticator app
+     once, at Zitadel's set-up prompt after their password or at
+     `https://<your-instance-domain>/ui/console/users/me`.
+   - **Lockout:** maximum password attempts **10** (§2.2).
+   - **Branding:** your logo, primary colour and background so the hosted page looks like the app.
+   - Set `OIDC_ACCOUNT_URL=https://<your-instance-domain>/ui/console/users/me` on the API (step 5a)
+     so the app links people there when it asks for the second step.
+   - **Custom domain** (`auth.<product>`): **not on the free plan** — Zitadel Cloud includes one
+     from Pro (US$100/month, December 2026). The free plan keeps the instance hostname, branded.
+     The code already supports the move: production runbook, "Custom sign-in domain".
+
+Before you enrol a real device: add an authenticator app to **your own** Zitadel user (you will be
+the company's owner, which holds every sensitive permission), or your first sign-in is refused.
 
 ## 3. Identity keys
 
@@ -147,6 +169,8 @@ config is `infra/fly/poc-api.toml`.
    | `CORS_ORIGINS`                                              | the PWA's origin, e.g. `https://erp-poc-web.onrender.com`  |
    | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                     |
    | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                     |
+   | `IDP_PROVIDER=zitadel`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` _(optional)_ | step 2: a service user with ORG_USER_MANAGER on the org; self-registration **off** |
+   | `OIDC_ACCOUNT_URL` | step 2.5: `https://<your-instance-domain>/ui/console/users/me` |
    | `JOBS_HEARTBEAT_URL`                                        | step 7.2                                                   |
    | `ALERT_WEBHOOK_URL` _(optional)_                            | step 7.3                                                   |
 
@@ -238,6 +262,37 @@ value marked `sync: false`. Only the static site `erp-poc-web` is used now; skip
 | `VITE_API_URL`       | `https://agyasei-api.fly.dev`  |
 | `VITE_POWERSYNC_URL` | step 4                         |
 
+### 5d. The operator console on Render
+
+The same Blueprint holds `erp-poc-operator`, the operator console (`apps/operator`). It is a
+static site with one value, `VITE_API_URL` = `https://agyasei-api.fly.dev`; the build refuses
+without it, because the page's CSP lets it connect to that origin and nothing else. There is no
+service worker (it never runs offline on stale tenant state), search engines are told not to
+index it, and it cannot be framed.
+
+It does nothing until the API's operator plane is on (§8a step 1). `poc-api.toml` already sets
+`OPERATOR_WEB_URL = "https://erp-poc-operator.onrender.com"`: the console's redirect URI is that
+origin plus `/callback`, and it is the only origin the API lets call `/operator/*`. Do **not**
+add it to `CORS_ORIGINS` — the API refuses to start if you do.
+
+### 5e. The marketing site on Render
+
+The Blueprint's `erp-poc-marketing` is the public website (`apps/marketing`, a React app served as
+static files): the product's pages and a demo form. Set `VITE_API_URL` =
+`https://agyasei-api.fly.dev`; the form posts there, and the page's CSP lets it talk to that origin
+alone. `PRODUCT_NAME` is optional (decision D3).
+
+`poc-api.toml` already sets `MARKETING_ORIGIN = "https://erp-poc-marketing.onrender.com"`. The API
+then **refuses to start** until it also has the secret pepper:
+
+```bash
+fly secrets set --app agyasei-api DEMO_REQUEST_IP_PEPPER="$(openssl rand -base64 48)"
+```
+
+To check it: send the form from your phone, then open **Leads** in the operator console (§5d).
+A request with the hidden field filled, or sent within three seconds of opening the page, is
+thanked but not stored. So is a sixth request in an hour from one address.
+
 ## 6. PowerSync — connect, authenticate, deploy the rules (the IPv6 test)
 
 1. **Database connection:** host `db.<ref>.supabase.co`, port `5432`, database `postgres`, user
@@ -301,7 +356,42 @@ Traders Ltd_, gets its own founder and code.
 nowhere instead: it syncs nothing and works online, like a back-office laptop.
 
 Then, in the app, as that administrator: **Devices** → issue codes for each tablet (pick its
-outlet); **People** → add staff, linked to their Zitadel user IDs; load opening stock; trade.
+outlet; the new tablet can scan the QR code instead of typing); **People** → add staff, linked to
+their Zitadel user IDs; load opening stock; trade. **Locations** adds a branch, and the office home
+page's **Getting set up** card shows what is still open.
+
+- **Companies created before onboarding PR D** (migration `0037`) have no receipt-number default,
+so a branch added from **Locations** gets no counter and cannot number a receipt (the checklist
+names it). Run `pnpm poc:setup` once more after deploying: it re-applies the template, which only
+adds what is missing — the default included — and changes nothing that exists. A company that
+already has a device is reported as "already onboarded", which is expected.
+
+### 8a. The new onboarding flow — drill it by 20 December 2026 (decision D2)
+
+Tenant #1 is onboarded through the owner's link, not `poc:setup`. Drill it here first, end to end,
+on a **second** demo company:
+
+1. Do production-runbook §1.9 steps 1–2 against the POC: the operator client at Zitadel (redirect
+   URI `https://erp-poc-operator.onrender.com/callback`), and the three operator secrets on Fly.
+   `PUBLIC_WEB_URL` and `OPERATOR_WEB_URL` are already in `poc-api.toml`. Deploy the console
+   (§5d).
+2. Open the console, sign in (password **and** authenticator), **New business**. Use a real
+   mailbox you control as the owner's email and `Africa/Accra` as the time zone. To drill the
+   generic template and a first branch too, choose **General distribution** and **At their first
+   branch** (e.g. "Main Store") — the device is then homed at that branch in step 4 instead of
+   head office. Press **Copy link**.
+3. Open the invitation email from Zitadel: set a password and add an authenticator app.
+4. On a laptop that is **not** enrolled, open the onboarding link → **Set up this device** →
+   **Sign in** → choose a PIN. The device is the company's first, homed at head office.
+5. Check: the link now answers "already used"; the console's business page shows **Owner
+   onboarded** and one enrolled device, and no longer offers a fresh link;
+   **People → add** someone with no email returns a set-up link, which opens Zitadel's own page.
+6. From the console, **Suspend…** the company (a reason is required): sign-in is refused.
+   **Reactivate** it: sign-in works again. **Activate** stays disabled while the console lists
+   unconfirmed tax rates — that is the §2.8 gate, and it is closed outside the console.
+7. Unset the three operator secrets and redeploy. The console then says the operator plane is off.
+
+If any step fails on the day, fall back to `pnpm poc:setup` (above). It is kept on purpose.
 
 ## 9. Living with the free tiers
 

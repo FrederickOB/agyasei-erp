@@ -112,6 +112,9 @@ export default defineConfig(({ mode, isPreview }) => {
         // zod is the package's only dependency and bundles for the browser.
         '@erp/contracts': path.resolve(here, '../../packages/contracts/src/index.ts'),
         '@erp/money': path.resolve(here, '../../packages/money/src/index.ts'),
+        '@erp/browser-auth/webcrypto': path.resolve(here, '../../packages/browser-auth/src/webcrypto.ts'),
+        '@erp/browser-auth/dpop': path.resolve(here, '../../packages/browser-auth/src/dpop.ts'),
+        '@erp/browser-auth/pkce': path.resolve(here, '../../packages/browser-auth/src/pkce.ts'),
       },
     },
     optimizeDeps: {

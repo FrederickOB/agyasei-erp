@@ -16,15 +16,22 @@
  *   GET  /authorize                  response_type=code, PKCE S256 REQUIRED,
  *                                    nonce REQUIRED, redirect_uri allow-listed
  *   POST /token                      grant_type=authorization_code + code_verifier
- *                                    → id_token (ES256, aud = client_id, nonce)
+ *                                    → id_token (ES256, aud = client_id, nonce, amr)
+ *
+ * `amr` is what Zitadel sends after a password + authenticator-app sign-in
+ * (["pwd","otp","mfa"]), because the API refuses anyone holding a sensitive
+ * permission who did not do a second step (02-security §2.2). Each user also
+ * has a "password only" link (["pwd"]) to show that refusal.
  *
  * The users are the bootstrap's dev principals (`dev-<roleRef>` subjects,
  * linked by infra/scripts/bootstrap.ts in BOTH dev tenants — the tenant comes
  * from the enrolled device, never from here).
  *
  * Env: DEV_IDP_PORT (9400), DEV_IDP_ISSUER (http://localhost:9400),
- *      DEV_IDP_CLIENT_ID (erp-pwa-dev),
- *      DEV_IDP_REDIRECTS (comma list; default the Vite dev origins + /auth/callback)
+ *      DEV_IDP_CLIENT_ID (comma list; default erp-pwa-dev,erp-operator-dev —
+ *        the PWA and the operator console, apps/operator),
+ *      DEV_IDP_REDIRECTS (comma list; default the Vite dev origins + /auth/callback,
+ *        and the console's http://localhost:5174/callback)
  */
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -32,10 +39,15 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const PORT = Number(process.env.DEV_IDP_PORT ?? 9400);
 const ISSUER = process.env.DEV_IDP_ISSUER ?? `http://localhost:${PORT}`;
-const CLIENT_ID = process.env.DEV_IDP_CLIENT_ID ?? 'erp-pwa-dev';
+const CLIENT_IDS = new Set(
+  (process.env.DEV_IDP_CLIENT_ID ?? 'erp-pwa-dev,erp-operator-dev')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
 const REDIRECTS = new Set(
   (process.env.DEV_IDP_REDIRECTS ??
-    'http://localhost:5173/auth/callback,http://127.0.0.1:5173/auth/callback,http://localhost:4173/auth/callback')
+    'http://localhost:5173/auth/callback,http://127.0.0.1:5173/auth/callback,http://localhost:4173/auth/callback,http://localhost:5174/callback')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
@@ -104,7 +116,7 @@ const server = createServer(async (req, res) => {
       const p = url.searchParams;
       const problems = [];
       if (p.get('response_type') !== 'code') problems.push('response_type must be code');
-      if (p.get('client_id') !== CLIENT_ID) problems.push(`unknown client_id (expected ${CLIENT_ID})`);
+      if (!CLIENT_IDS.has(p.get('client_id') ?? '')) problems.push(`unknown client_id (expected one of ${[...CLIENT_IDS].join(', ')})`);
       if (!REDIRECTS.has(p.get('redirect_uri') ?? '')) problems.push('redirect_uri is not allow-listed');
       if (p.get('code_challenge_method') !== 'S256' || !p.get('code_challenge')) problems.push('PKCE S256 is required');
       if (!p.get('nonce')) problems.push('nonce is required');
@@ -114,6 +126,7 @@ const server = createServer(async (req, res) => {
         const code = randomBytes(24).toString('base64url');
         codes.set(code, {
           sub,
+          amr: p.get('factors') === 'pwd' ? ['pwd'] : ['pwd', 'otp', 'mfa'],
           nonce: p.get('nonce'),
           challenge: p.get('code_challenge'),
           redirectUri: p.get('redirect_uri'),
@@ -129,14 +142,19 @@ const server = createServer(async (req, res) => {
       const list = USERS.map((u) => {
         const next = new URL(url);
         next.searchParams.set('login_as', u.sub);
-        return `<li><a href="${escape(next.toString())}">${escape(u.name)}</a> <code>${escape(u.sub)}</code></li>`;
+        const pwdOnly = new URL(next);
+        pwdOnly.searchParams.set('factors', 'pwd');
+        return `<li><a href="${escape(next.toString())}">${escape(u.name)}</a> <code>${escape(u.sub)}</code>
+          · <a class="weak" href="${escape(pwdOnly.toString())}">password only</a></li>`;
       }).join('');
       return send(
         res,
         200,
         `<!doctype html><meta name="viewport" content="width=device-width"><title>Dev sign-in</title>
-         <style>body{font:16px system-ui;margin:2rem;max-width:32rem}li{margin:.75rem 0}a{font-weight:600}</style>
-         <h1>Development sign-in</h1><p>DEV ONLY — no password. Choose who you are:</p><ul>${list}</ul>`,
+         <style>body{font:16px system-ui;margin:2rem;max-width:36rem}li{margin:.75rem 0}a{font-weight:600}a.weak{font-weight:400;font-size:.9em}</style>
+         <h1>Development sign-in</h1><p>DEV ONLY — no password. Choose who you are. The main link signs in as if
+         with password + authenticator app; "password only" skips the second step, which the API refuses for
+         anyone holding a sensitive permission.</p><ul>${list}</ul>`,
       );
     }
 
@@ -158,7 +176,7 @@ const server = createServer(async (req, res) => {
       }
       const user = USERS.find((u) => u.sub === entry.sub);
       const now = Math.floor(Date.now() / 1000);
-      const idToken = await new SignJWT({ nonce: entry.nonce, name: user?.name })
+      const idToken = await new SignJWT({ nonce: entry.nonce, name: user?.name, amr: entry.amr })
         .setProtectedHeader({ alg: 'ES256', kid: KID, typ: 'JWT' })
         .setIssuer(ISSUER)
         .setAudience(entry.clientId)
@@ -176,6 +194,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`[dev-idp] DEV ONLY OIDC provider at ${ISSUER} (client_id ${CLIENT_ID}, kid ${KID})`);
-  console.log(`[dev-idp] API env: OIDC_ISSUER=${ISSUER} OIDC_CLIENT_ID=${CLIENT_ID}`);
+  const ids = [...CLIENT_IDS];
+  console.log(`[dev-idp] DEV ONLY OIDC provider at ${ISSUER} (client_id ${ids.join(', ')}, kid ${KID})`);
+  console.log(`[dev-idp] API env: OIDC_ISSUER=${ISSUER} OIDC_CLIENT_ID=${ids[0]}`);
 });

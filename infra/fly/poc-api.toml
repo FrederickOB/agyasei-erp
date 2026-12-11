@@ -47,7 +47,18 @@ kill_timeout = "30s"             # > SHUTDOWN_GRACE_MS + 5 s, combined.js's own 
   LOG_LEVEL = "info"
   SHUTDOWN_GRACE_MS = "20000"
   DB_POOL_MAX = "5"              # Supabase Free's pooler has few connections
-  RATE_LIMIT_PATHS = "/sync/token,/auth,/enrol"
+  RATE_LIMIT_PATHS = "/sync/token,/auth,/enrol,/invite,/onboard,/operator/session,/public"
+  # The PWA's origin: onboarding and staff set-up links point here (PR C).
+  PUBLIC_WEB_URL = "https://erp-poc-web.onrender.com"
+  # The operator console's origin (render.yaml erp-poc-operator). Its redirect
+  # URI is exactly <this>/callback, and it is the ONLY origin CORS lets call
+  # /operator/* (it may call nothing else). Inert until OPERATOR_SUBJECTS is set.
+  OPERATOR_WEB_URL = "https://erp-poc-operator.onrender.com"
+  # The marketing site's origin (render.yaml erp-poc-marketing): the ONLY origin
+  # CORS lets call /public/* (POST /public/demo-requests), and it may call
+  # nothing else. Needs the DEMO_REQUEST_IP_PEPPER secret, or the API refuses
+  # to start (infra/fly/secrets.example).
+  MARKETING_ORIGIN = "https://erp-poc-marketing.onrender.com"
   # The public origin. ERP_TOKEN_ISSUER keeps the trailing slash; ERP_PUBLIC_URL
   # (the DPoP htu base) does not.
   ERP_TOKEN_ISSUER = "https://agyasei-api.fly.dev/"

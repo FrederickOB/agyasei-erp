@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createIdTokenVerifier } from '../src/identity/oidc.js';
+import { createIdTokenVerifier, exchangeCode, secondFactorProved } from '../src/identity/oidc.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const PORT = 19_400 + Math.floor(Math.random() * 500);
@@ -39,6 +39,26 @@ beforeAll(async () => {
 afterAll(() => {
   idp.kill();
 });
+
+async function authorizeCode(nonce: string, verifier: string, factors?: 'pwd'): Promise<string> {
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const auth = new URL(`${ISSUER}/authorize`);
+  for (const [k, v] of Object.entries({
+    response_type: 'code',
+    client_id: CLIENT,
+    redirect_uri: REDIRECT,
+    scope: 'openid profile',
+    state: 's1',
+    nonce,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    login_as: 'dev-counter_staff',
+    ...(factors ? { factors } : {}),
+  })) auth.searchParams.set(k, v);
+  const redirect = await fetch(auth, { redirect: 'manual' });
+  expect(redirect.status).toBe(302);
+  return new URL(redirect.headers.get('location')!).searchParams.get('code')!;
+}
 
 async function codeFlow(nonce: string, verifier: string, presented: string = verifier): Promise<Response> {
   const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -79,7 +99,23 @@ describe('the OIDC relying party against the dev IdP, over HTTP', () => {
     const nonce = `${'a'.repeat(43)}.${randomBytes(16).toString('base64url')}`;
     const idToken = await idTokenFrom(nonce);
     const subject = await verifier.verify(idToken, nonce);
-    expect(subject).toEqual({ issuer: ISSUER, subject: 'dev-counter_staff', nonce });
+    expect(subject).toEqual({ issuer: ISSUER, subject: 'dev-counter_staff', nonce, amr: ['pwd', 'otp', 'mfa'] });
+  });
+
+  it('the API-side exchange (exchangeCode) redeems a real code; "password only" carries no mfa', async () => {
+    const verifier = createIdTokenVerifier({ issuer: ISSUER, clientId: CLIENT, algorithms: ['ES256'] });
+    const d = await verifier.discovery();
+    const pkce = randomBytes(32).toString('base64url');
+    const nonce = `${'c'.repeat(43)}.${randomBytes(16).toString('base64url')}`;
+    const code = await authorizeCode(nonce, pkce, 'pwd');
+    const idToken = await exchangeCode(d.tokenEndpoint, { code, codeVerifier: pkce, redirectUri: REDIRECT, clientId: CLIENT });
+    const subject = await verifier.verify(idToken, nonce);
+    expect(subject.amr).toEqual(['pwd']);
+    expect(secondFactorProved(subject.amr)).toBe(false);
+    // The code is one use: a second exchange is refused, as not-retryable.
+    await expect(
+      exchangeCode(d.tokenEndpoint, { code, codeVerifier: pkce, redirectUri: REDIRECT, clientId: CLIENT }),
+    ).rejects.toMatchObject({ name: 'CodeExchangeFailed', unavailable: false });
   });
 
   it('refuses a wrong PKCE verifier at the provider, and a wrong nonce or audience at the relying party', async () => {

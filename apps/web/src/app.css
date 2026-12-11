@@ -5705,6 +5705,14 @@ button {
   background: var(--ok-tint);
   color: var(--ok-ink);
 }
+.enrol-issued .qr-code {
+  display: block;
+  margin: var(--s-2) 0;
+  border-radius: var(--r-2);
+}
+.location-tree .admin-card {
+  padding-block: var(--s-3);
+}
 .enrol-code-display {
   margin: 0;
   font-size: var(--t-3xl);
@@ -5722,6 +5730,96 @@ button {
   .admin-form h2,
   .admin-perms {
     grid-column: 1 / -1;
+  }
+}
+
+/* ── Getting set up (onboarding proposal §3.6): the office home's first card
+   for a new business. Light, calm; the bar eases to its new width. ── */
+.setup-card {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.setup-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  align-items: center;
+  justify-content: space-between;
+}
+.setup-head h2 {
+  margin: 0;
+  font-size: var(--t-lg);
+}
+.setup-head p {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-size: var(--t-sm);
+}
+.setup-progress {
+  flex: 0 1 16rem;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.setup-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--brand);
+  transition: width 600ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.setup-steps {
+  display: grid;
+  gap: 4px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-step {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: var(--tap-min);
+  padding: 8px 4px;
+  border-top: 1px solid var(--border);
+}
+.setup-step:first-child {
+  border-top: 0;
+}
+.setup-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--border);
+  border-radius: 999px;
+}
+.setup-step.done .setup-mark {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: #fff;
+}
+.setup-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.setup-text small {
+  color: var(--text-muted);
+}
+.setup-step.done .setup-text b {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+@media (prefers-reduced-motion: reduce) {
+  .setup-progress span {
+    transition: none;
   }
 }
 

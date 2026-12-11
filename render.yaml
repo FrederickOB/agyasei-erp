@@ -13,6 +13,13 @@
 #                idle minutes unless an uptime check kept it awake.
 #   erp-poc-web  the PWA as a static site: free, on Render's CDN, never sleeps.
 #                VITE_API_URL points at the Fly API.
+#   erp-poc-operator  the operator console (apps/operator) as a static site:
+#                online only, no service worker, noindex. Its CSP lets it talk
+#                to the API alone. Useless unless the API's operator plane is on
+#                (OPERATOR_SUBJECTS etc. — docs/poc-runbook.md §5d).
+#   erp-poc-marketing  the public website (apps/marketing, a React app): pages
+#                and a demo form that posts to the API's /public/demo-requests. Its
+#                CSP lets it talk to the API alone (docs/poc-runbook.md §5e).
 #
 # Render has no London region; Frankfurt is its EU choice (~15 ms from
 # Supabase London). Every value marked `sync: false` is asked for when the
@@ -103,12 +110,19 @@ services:
         sync: false
       - key: VITE_POWERSYNC_URL      # https://<instance>.powersync.journeyapps.com
         sync: false
-    # The OIDC redirect lands on /auth/callback, which only index.html serves.
-    # Nothing else is rewritten: a missing /assets/ chunk must stay a 404, never
-    # an HTML page (infra/docker/web/default.conf.template).
+    # The OIDC redirect lands on /auth/callback, and invite links on /onboard
+    # and /invite (PR C) — all served by index.html. Nothing else is
+    # rewritten: a missing /assets/ chunk must stay a 404, never an HTML page
+    # (infra/docker/web/default.conf.template).
     routes:
       - type: rewrite
         source: /auth/*
+        destination: /index.html
+      - type: rewrite
+        source: /onboard
+        destination: /index.html
+      - type: rewrite
+        source: /invite
         destination: /index.html
     # The nginx image's headers (infra/docker/web/), as static-host rules.
     headers:
@@ -128,11 +142,12 @@ services:
         name: Permissions-Policy
         value: bluetooth=(self), usb=(self), serial=(self), camera=(), microphone=(), geolocation=(), payment=()
       # REPORT-ONLY, as in production. Wildcard origins so the hostnames need
-      # no edit here; the IdP is listed because the PWA posts to its token
-      # endpoint (PKCE).
+      # no edit here. The IdP is NOT listed: the browser only navigates to its
+      # hosted sign-in page, and the API exchanges the code (PR B). Our API
+      # and the sync service are the only origins the page connects to.
       - path: /*
         name: Content-Security-Policy-Report-Only
-        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://*.onrender.com https://*.fly.dev https://*.powersync.journeyapps.com wss://*.powersync.journeyapps.com https://*.zitadel.cloud; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://*.onrender.com https://*.fly.dev https://*.powersync.journeyapps.com wss://*.powersync.journeyapps.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
       # Cache rules ARE the offline story (default.conf.template): the service
       # worker and shell always revalidate, hashed assets are immutable, and the
       # version gate is never cached.
@@ -158,5 +173,124 @@ services:
         name: Cache-Control
         value: public, max-age=31536000, immutable
       - path: /workbox-*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+
+  - type: web
+    name: erp-poc-operator
+    runtime: static
+    branch: main
+    buildCommand: node infra/render/build-operator.mjs
+    staticPublishPath: ./apps/operator/dist
+    pullRequestPreviewsEnabled: false
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: VITE_API_URL            # https://agyasei-api.fly.dev
+        sync: false
+    # The IdP returns to /callback; /new, /tenants/<id>, /leads and
+    # /leads/<id> are console pages.
+    # Nothing else is rewritten, so a missing asset stays a 404.
+    routes:
+      - type: rewrite
+        source: /callback
+        destination: /index.html
+      - type: rewrite
+        source: /new
+        destination: /index.html
+      - type: rewrite
+        source: /tenants/*
+        destination: /index.html
+      - type: rewrite
+        source: /leads
+        destination: /index.html
+      - type: rewrite
+        source: /leads/*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Robots-Tag
+        value: noindex, nofollow
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: no-referrer
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=31536000; includeSubDomains
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=()
+      # ENFORCED. The page's own <meta> CSP pins connect-src to the exact API
+      # origin (built from VITE_API_URL); this header adds frame-ancestors,
+      # which a <meta> cannot carry, and bounds connect-src to Fly in case the
+      # meta were ever stripped. The IdP is not listed: the page only
+      # NAVIGATES to its sign-in, and the API exchanges the code.
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://*.fly.dev; manifest-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      - path: /
+        name: Cache-Control
+        value: no-cache
+      - path: /index.html
+        name: Cache-Control
+        value: no-cache
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+
+  - type: web
+    name: erp-poc-marketing
+    runtime: static
+    branch: main
+    buildCommand: node infra/render/build-marketing.mjs
+    staticPublishPath: ./apps/marketing/dist
+    pullRequestPreviewsEnabled: false
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: VITE_API_URL            # https://agyasei-api.fly.dev — the form posts here
+        sync: false
+      - key: PRODUCT_NAME            # decision D3; "[PRODUCT_NAME]" until chosen
+        sync: false
+    # A single-page app (React Router): every path is index.html, and the app
+    # shows its own "not found" page.
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=31536000; includeSubDomains
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=()
+      # ENFORCED. The page's own <meta> CSP pins connect-src to the exact API
+      # origin (built from VITE_API_URL); this header adds frame-ancestors,
+      # which a <meta> cannot carry, and bounds connect-src to Fly in case the
+      # meta were ever stripped. The form is sent by script, so form-action is
+      # 'none'.
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://*.fly.dev; form-action 'none'; manifest-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+      - path: /*
+        name: Cache-Control
+        value: public, max-age=300
+      - path: /assets/*
         name: Cache-Control
         value: public, max-age=31536000, immutable

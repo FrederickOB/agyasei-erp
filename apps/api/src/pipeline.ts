@@ -98,6 +98,16 @@ async function readStored(tx: Queryable, key: string): Promise<StoredRow | undef
   return res.rows[0];
 }
 
+/**
+ * Has a write with this key already been recorded in the caller's tenant?
+ * For a procedure that must make an EXTERNAL call (the IdP) before it writes:
+ * a retry of an already-applied request is answered by runIdempotent's replay
+ * and must not repeat the external call. Run it inside the caller's withTenant.
+ */
+export async function writeAlreadyRecorded(tx: Queryable, key: string): Promise<boolean> {
+  return (await readStored(tx, key)) !== undefined;
+}
+
 function replayOrRefuse<R extends JsonValue>(stored: StoredRow, hashHex: string): WriteResult<R> {
   if (stored.hash_hex !== hashHex) {
     // Same key, different payload: a client bug, never a retry. Apply

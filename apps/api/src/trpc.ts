@@ -18,6 +18,7 @@ import type { HlcClock, PermissionCode } from '@erp/db';
 import type { VerifiedIdentity } from './auth.js';
 import type { CreditPolicyStore } from './credit-policy.js';
 import type { AdminRunner, TenantRunner } from './db.js';
+import type { IdpAdminClient } from './identity/idp/types.js';
 import type { IdentityService } from './identity/service.js';
 import { DENY, permissionState, type PermissionState } from './permissions.js';
 
@@ -26,6 +27,33 @@ export interface ApiDeps {
   admin?: AdminRunner | undefined;
   clock: HlcClock;
   policyStore: CreditPolicyStore;
+  /**
+   * The IdP's admin surface (identity/idp/). When present, creating a user
+   * finds or creates their sign-in identity server-side and disabling one
+   * deactivates it at the IdP when no other tenant still has them (D4).
+   * Absent: users are linked by pasting a subject, as before.
+   */
+  idp?: IdpAdminClient | undefined;
+  /**
+   * Where IdP lifecycle events go (server log). Carries the tenant, the user
+   * id and an outcome — never an email, a name or a provider body.
+   */
+  idpLog?: ((event: IdpEvent) => void) | undefined;
+  /**
+   * The PWA's public origin (PUBLIC_WEB_URL). Set-up links for staff with no
+   * email of their own point at `${publicWebUrl}/invite?token=…`. Unset → no
+   * link is issued (the person is created; an admin reissues one later).
+   */
+  publicWebUrl?: string | undefined;
+}
+
+export interface IdpEvent {
+  readonly op: 'link' | 'status';
+  readonly tenantId: string;
+  readonly userId: string | null;
+  /** link: existing | pending_reinvited | created_invited | created_local | failed:<cause>.
+   *  status: deactivated | reactivated | kept_shared | skipped | failed. */
+  readonly outcome: string;
 }
 
 export interface Context {

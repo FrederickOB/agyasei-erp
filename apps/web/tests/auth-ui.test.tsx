@@ -114,7 +114,7 @@ describe('the back office issues a one-time code', () => {
       const reply = (json: unknown) =>
         Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ result: { data: { json } } }) });
       if (path === 'admin.devices.list') return reply([]);
-      if (path === 'admin.locations') {
+      if (path === 'admin.locations.list') {
         return reply([{ id: '018f3a1e-0000-7000-8000-00000000aaaa', code: 'OUT-01', name: 'Techiman', kind: 'OUTLET', parentId: null }]);
       }
       if (path === 'admin.devices.issueCode') {

@@ -11,6 +11,12 @@
  *   GET  /.well-known/lease-jwks.json  the LEASE public keys (separate ring).
  *   GET  /auth/config                what the PWA needs to start OIDC sign-in.
  *   POST /auth/enrol                 code + public key + DPoP from that key.
+ *   POST /onboard/enrol              the owner's onboarding link in place of
+ *                                    a code: the tenant's FIRST device.
+ *   POST /invite/inspect             public: what a link is for (company,
+ *                                    person, device) before anyone commits.
+ *   POST /invite/accept              a staff link (no-email person) → the
+ *                                    IdP's one-time hosted set-up page.
  *   POST /auth/session               IdP id_token + device DPoP → session.
  *   POST /auth/refresh               rotating refresh credential + DPoP.
  *   POST /auth/sign-out              (authenticated) revoke this session.
@@ -23,6 +29,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   drainAbandonedRequest,
   enrolRequest,
+  inviteAcceptRequest,
+  inviteInspectRequest,
+  onboardEnrolRequest,
   refreshRequest,
   sessionRequest,
   uploadBodySchema,
@@ -73,6 +82,43 @@ export async function registerIdentityRoutes(app: FastifyInstance, opts: Context
     try {
       const p = await proof(req);
       return reply.send(await svc.enrol(parsed.data, p, req.ip));
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  // ---- invites (PR C). Bodies carry a token: never logged (Fastify logs no
+  // bodies, and these handlers log nothing).
+  app.post('/invite/inspect', async (req, reply) => {
+    if (!svc) return reply.code(404).send({ error: 'not_configured' });
+    const parsed = inviteInspectRequest.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'bad_request' });
+    try {
+      return reply.header('cache-control', 'no-store').send(await svc.inspectInvite(parsed.data.token, req.ip));
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  app.post('/onboard/enrol', async (req, reply) => {
+    if (!svc) return reply.code(404).send({ error: 'not_configured' });
+    const parsed = onboardEnrolRequest.safeParse(req.body);
+    // Issues name fields only — never echo a token back.
+    if (!parsed.success) return reply.code(400).send({ error: 'bad_request', fields: parsed.error.issues.map((i) => i.path.join('.')) });
+    try {
+      const p = await proof(req);
+      return reply.send(await svc.enrolByInvite(parsed.data, p, req.ip));
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  app.post('/invite/accept', async (req, reply) => {
+    if (!svc) return reply.code(404).send({ error: 'not_configured' });
+    const parsed = inviteAcceptRequest.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'bad_request' });
+    try {
+      return reply.header('cache-control', 'no-store').send(await svc.acceptStaffInvite(parsed.data.token, req.ip));
     } catch (err) {
       return sendError(reply, err);
     }

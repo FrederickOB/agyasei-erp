@@ -1,0 +1,34 @@
+{
+  "name": "@erp/operator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The operator console: provisions, activates and suspends tenants through the API's /operator plane. Laptop-first, online-only (no service worker), noindex, and its CSP lets the page talk to the API alone.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@erp/browser-auth": "workspace:*",
+    "@erp/contracts": "workspace:*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11",
+    "vitest": "^3.2.4"
+  }
+}

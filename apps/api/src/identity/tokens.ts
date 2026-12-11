@@ -5,8 +5,14 @@
  * with `aud: ["erp-api","erp-sync"]`, which would make a token captured from
  * either surface work at both.
  *
- *   access token  aud erp-api   15 min   tid sub did sid jti cnf.jkt
- *   sync token    aud erp-sync   5 min   tid sub did     jti
+ *   access token    aud erp-api       15 min   tid sub did sid jti cnf.jkt
+ *   sync token      aud erp-sync       5 min   tid sub did     jti
+ *   operator token  aud erp-operator  30 min       sub opi     jti cnf.jkt
+ *
+ * The operator token (PR C) carries NO `tid`: an operator is nobody in any
+ * tenant. Each verifier requires exactly its own audience, so an operator
+ * token is refused on every tenant route and a tenant token on every
+ * operator route — by construction, not by a check someone must remember.
  *
  * THIN. No permissions, no location scope, no role name, no tenant name: all
  * of it is resolved server-side per request, so revocation is a lookup rather
@@ -26,6 +32,8 @@ import { z } from 'zod';
 import { SIGNING_ALG, type KeyRing } from './keys.js';
 
 export const API_AUDIENCE = 'erp-api';
+export const OPERATOR_AUDIENCE = 'erp-operator';
+export const OPERATOR_TOKEN_TTL_S = 30 * 60;
 export const SYNC_AUDIENCE = 'erp-sync';
 export const ACCESS_TOKEN_TTL_S = 15 * 60;
 export const SYNC_TOKEN_TTL_S = 5 * 60;
@@ -167,4 +175,70 @@ export function looksLikeDeviceToken(token: string): boolean {
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Operator tokens (PR C) — /operator/* only
+// ---------------------------------------------------------------------------
+
+export const operatorClaimsSchema = z.object({
+  /** The operator's IdP subject. */
+  sub: z.string().min(1).max(300),
+  /** The subject's namespace (OIDC_SUBJECT_ISSUER ?? OIDC_ISSUER). */
+  opi: z.string().url().max(300),
+  jti: zUuidStr,
+  cnf: z.object({ jkt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+});
+export type OperatorClaims = z.infer<typeof operatorClaimsSchema>;
+
+export async function mintOperatorToken(
+  ring: KeyRing,
+  issuer: string,
+  claims: OperatorClaims,
+  opts: { nowS?: number; ttlS?: number } = {},
+): Promise<MintedToken> {
+  const now = opts.nowS ?? Math.floor(Date.now() / 1000);
+  const exp = now + (opts.ttlS ?? OPERATOR_TOKEN_TTL_S);
+  const token = await new SignJWT({ opi: claims.opi, cnf: claims.cnf })
+    .setProtectedHeader({ alg: SIGNING_ALG, kid: ring.active.kid, typ: 'at+jwt' })
+    .setIssuer(issuer)
+    .setAudience(OPERATOR_AUDIENCE)
+    .setSubject(claims.sub)
+    .setJti(claims.jti)
+    .setIssuedAt(now)
+    .setNotBefore(now - 1)
+    .setExpirationTime(exp)
+    .sign(ring.active.privateKey);
+  return { token, expiresAtS: exp };
+}
+
+/** As verifyAccessToken, for exactly `aud = erp-operator`. A tenant token fails here. */
+export async function verifyOperatorToken(
+  ring: KeyRing,
+  issuer: string,
+  token: string,
+  opts: { nowS?: number } = {},
+): Promise<OperatorClaims> {
+  let payload: JWTPayload;
+  try {
+    const verified = await jwtVerify(token, localKeySetOf(ring), {
+      algorithms: [SIGNING_ALG],
+      issuer,
+      audience: OPERATOR_AUDIENCE,
+      typ: 'at+jwt',
+      clockTolerance: CLOCK_SKEW_S,
+      ...(opts.nowS !== undefined ? { currentDate: new Date(opts.nowS * 1000) } : {}),
+    });
+    payload = verified.payload;
+  } catch (err) {
+    throw new TokenRejected(`operator token refused: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const now = opts.nowS ?? Math.floor(Date.now() / 1000);
+  if (typeof payload.iat !== 'number' || payload.iat > now + CLOCK_SKEW_S) {
+    throw new TokenRejected('operator token refused: iat is in the future');
+  }
+  if ('tid' in payload) throw new TokenRejected('operator token refused: carries a tenant');
+  const parsed = operatorClaimsSchema.safeParse(payload);
+  if (!parsed.success) throw new TokenRejected('operator token refused: claims are not the operator-token shape');
+  return parsed.data;
 }

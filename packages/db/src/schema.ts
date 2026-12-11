@@ -63,6 +63,13 @@ export const tenant = platformSchema.table('tenant', {
   activatedAt: timestamp('activated_at', { withTimezone: true }),
   suspendedAt: timestamp('suspended_at', { withTimezone: true }),
   offboardedAt: timestamp('offboarded_at', { withTimezone: true }),
+  /** The starter template it was provisioned from (0036). Seed data only — never branched on. */
+  templateId: text('template_id'),
+  suspendReason: text('suspend_reason'),
+  /** The provisioning saga's checkpoints: ids and step names only (0036). */
+  provisioningState: jsonb('provisioning_state').notNull(),
+  /** tenants.provision's idempotency key — a retry resumes (0036). */
+  provisionKey: uuid('provision_key'),
 });
 
 export const tenantDatabase = platformSchema.table('tenant_database', {
@@ -596,6 +603,24 @@ export const sequenceCounter = tenantTable(
   ],
 );
 
+/**
+ * A tenant's numbering format per sequence key (0037), copied into a new
+ * selling location's counter. Seeded by a template, owned by the tenant;
+ * never a platform default. Server-only.
+ */
+export const sequenceDefault = tenantTable(
+  'sequence_default',
+  {
+    sequenceKey: text('sequence_key').notNull(),
+    blockSize: integer('block_size').notNull(),
+    numberFormat: text('number_format').notNull(),
+    numberPrefix: text('number_prefix').notNull(),
+    originTemplateId: text('origin_template_id'),
+    originRef: text('origin_ref'),
+  },
+  (t) => [uniqueIndex('sequence_default_uq').on(t.tenantId, t.sequenceKey)],
+);
+
 /** One allocated range held by one device. */
 export const sequenceBlock = tenantTable(
   'sequence_block',
@@ -747,6 +772,10 @@ export const userAccount = tenantTable(
     subjectIssuer: text('subject_issuer'),
     /** The IdP's `sub`. No password material in this schema, ever (02 §2.2). */
     subjectRef: text('subject_ref'),
+    /** Display and invite delivery only (migration 0034). Never an identity. */
+    email: text('email'),
+    /** E.164, display only (migration 0034). */
+    phone: text('phone'),
   },
   (t) => [index('user_account_staff_ix').on(t.tenantId, t.staffId)],
 );
@@ -1579,6 +1608,29 @@ export const deviceEnrolmentCode = tenantTable(
 );
 
 /**
+ * Onboarding (tenant_owner) and staff set-up (staff) links (0036). Only the
+ * SHA-256 of the token is stored; lives at most 72 hours. An owner invite
+ * exists only while the tenant has no device (enforced by triggers).
+ */
+export const accountInvite = tenantTable(
+  'account_invite',
+  {
+    tokenHash: bytea('token_hash').notNull(),
+    purpose: text('purpose').notNull(),
+    userId: uuid('user_id').notNull(),
+    deviceLabel: text('device_label'),
+    deviceFormFactor: text('device_form_factor'),
+    deviceLocationId: uuid('device_location_id'),
+    issuedByKind: text('issued_by_kind').notNull(),
+    issuedByRef: text('issued_by_ref').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    outcome: text('outcome'),
+    deviceId: uuid('device_id'),
+  },
+);
+
+/**
  * Per USER per DEVICE session (`sid`). Server-authored security state with a
  * rotating refresh credential — WRITE_ID_EXEMPT (see tenant-table.ts).
  */
@@ -1596,6 +1648,8 @@ export const deviceSession = appSchema.table('device_session', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   revokedReason: text('revoked_reason'),
+  /** The sign-in that opened this session verified two factors (amr "mfa"). 0035. */
+  secondFactor: boolean('second_factor').notNull(),
 });
 registerAppTable('device_session', deviceSession);
 
@@ -1686,6 +1740,46 @@ export const jobRun = platformSchema.table('job_run', {
   build: text('build'),
   summary: jsonb('summary').notNull(),
   error: text('error'),
+});
+
+/** Every operator-plane act (0036). Append-only; app_user holds nothing. */
+export const operatorAudit = platformSchema.table('operator_audit', {
+  id: uuid('id').primaryKey(),
+  at: timestamp('at', { withTimezone: true }).notNull(),
+  operatorIssuer: text('operator_issuer').notNull(),
+  operatorSubject: text('operator_subject').notNull(),
+  action: text('action').notNull(),
+  /** The tenant the act is ABOUT — not an owner, so not `tenant_id`. */
+  subjectTenantId: uuid('subject_tenant_id'),
+  /** The lead the act is about (0039). Not a foreign key: the audit outlives a purged lead. */
+  subjectLeadId: uuid('subject_lead_id'),
+  detail: jsonb('detail').notNull(),
+});
+
+/**
+ * A demo request from the marketing site (0039). PLATFORM data — no tenant owns
+ * it — and OPERATOR-ONLY: app_user holds no privilege; inserts go through
+ * platform.submit_demo_request(). The address is stored only as
+ * HMAC(pepper, address).
+ */
+export const demoRequest = platformSchema.table('demo_request', {
+  id: uuid('id').primaryKey(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  name: text('name').notNull(),
+  company: text('company').notNull(),
+  email: text('email').notNull(),
+  phone: text('phone'),
+  countryCode: char('country_code', { length: 2 }).notNull(),
+  /** '1' | '2-5' | '6-20' | '21+' */
+  outletsBand: text('outlets_band').notNull(),
+  message: text('message'),
+  source: text('source').notNull(),
+  /** 'new' | 'contacted' | 'qualified' | 'converted' | 'rejected' */
+  status: text('status').notNull(),
+  statusChangedAt: timestamp('status_changed_at', { withTimezone: true }),
+  convertedTenantId: uuid('converted_tenant_id'),
+  ipHash: bytea('ip_hash').notNull(),
+  purgeAfter: date('purge_after').notNull(),
 });
 
 /** Alert lifecycle per key — page once, repeat on schedule, announce resolution. */

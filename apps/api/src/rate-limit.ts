@@ -28,7 +28,7 @@ export interface RateLimitOptions {
   readonly maxKeys?: number;
 }
 
-function clientAddress(req: FastifyRequest): string {
+export function clientAddress(req: FastifyRequest): string {
   const fly = req.headers['fly-client-ip'];
   if (typeof fly === 'string' && fly.length > 0 && fly.length < 64) return fly;
   return req.ip;

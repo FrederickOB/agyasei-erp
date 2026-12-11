@@ -72,6 +72,10 @@ possession) and mints with `dev: <device id>`; the drills enrol theirs in
 `OIDC_ISSUER=http://localhost:9400 OIDC_CLIENT_ID=erp-pwa-dev` and leave
 `VITE_API_TOKEN` empty in the PWA to exercise enrolment → sign-in → PIN.
 
+Add `IDP_PROVIDER=fake` to give the API an in-memory IdP admin client: adding a
+person on the People screen then creates their sign-in identity server-side
+instead of asking for a pasted subject. The fake is refused in production.
+
 ## Seeded tenants — `infra/dev-tenants.json`
 
 | | id | slug | seeded with |

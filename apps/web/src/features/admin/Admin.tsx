@@ -1,5 +1,6 @@
 /**
- * BACK-OFFICE ADMINISTRATION — people, devices, roles (02-security §2.4–§2.7).
+ * BACK-OFFICE ADMINISTRATION — people, devices, roles (02-security §2.4–§2.7),
+ * and the location network (onboarding proposal §3.4).
  *
  * Laptop-first (ADR-0003 A1: every back-office screen is designed at laptop
  * width first) and usable on a tablet: single column below 900 px, 44 px
@@ -15,12 +16,21 @@
  * Role names are the tenant's words; nothing here branches on one.
  */
 import { useMemo, useState, type ReactNode } from 'react';
-import { DEVICE_FORM_FACTORS, DEVICE_RETIRED_REASONS, type DeviceFormFactor, type DeviceRetiredReason } from '@erp/contracts';
+import {
+  CREATABLE_LOCATION_KINDS,
+  DEVICE_FORM_FACTORS,
+  DEVICE_RETIRED_REASONS,
+  type CreatableLocationKind,
+  type DeviceFormFactor,
+  type DeviceRetiredReason,
+} from '@erp/contracts';
 import type { ApiCallOptions, ApiResult } from '../../data/api/client';
 import {
   assignRole,
   createRole,
+  createLocation,
   createUser,
+  deactivateLocation,
   deleteRole,
   endAssignment,
   fetchAdminCatalogue,
@@ -28,17 +38,21 @@ import {
   fetchAdminLocations,
   fetchAdminRoles,
   fetchAdminUsers,
+  fetchLocationTypes,
   issueEnrolmentCode,
   revokeDevice,
   setDeviceScope,
   setDeviceStatus,
   setUserStatus,
+  updateLocation,
   updateRole,
   type AdminLocation,
+  type AdminLocationType,
   type IssuedCode,
 } from '../../data/api/admin';
 import { useApiQuery } from '../../data/api/use-api-query';
 import { Icon } from '../../ui/Icon';
+import { QrCode } from '../../ui/QrCode';
 
 const key = (): string => crypto.randomUUID();
 
@@ -97,7 +111,7 @@ function LocationPicker({
       <select value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)}>
         {allowNone !== undefined ? <option value="">{allowNone}</option> : <option value="" disabled>Choose…</option>}
         {locations
-          .filter((l) => l.kind !== 'TRANSIT')
+          .filter((l) => l.kind !== 'TRANSIT' && l.isActive)
           .map((l) => (
             <option key={l.id} value={l.id}>
               {l.name} ({l.code})
@@ -120,6 +134,8 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
   const act = useAct();
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [subject, setSubject] = useState('');
   const [assignFor, setAssignFor] = useState<string | null>(null);
   const [roleId, setRoleId] = useState('');
@@ -149,13 +165,17 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
                   idempotencyKey: key(),
                   username: username.trim(),
                   displayName: displayName.trim(),
-                  ...(subject.trim() ? { subjectRef: subject.trim() } : {}),
+                  ...(email.trim() ? { email: email.trim() } : {}),
+                  ...(phone.trim() ? { phone: phone.trim() } : {}),
+                  ...(subject.trim() && !email.trim() ? { subjectRef: subject.trim() } : {}),
                 },
                 o,
               ),
             () => {
               setUsername('');
               setDisplayName('');
+              setEmail('');
+              setPhone('');
               setSubject('');
               refresh();
             },
@@ -172,9 +192,29 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
           <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
         </label>
         <label className="admin-field">
-          <span>Sign-in identity (IdP subject)</span>
-          <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="optional — link later" />
+          <span>Email</span>
+          <input
+            type="email"
+            inputMode="email"
+            autoComplete="off"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="optional — they get an email to set their password"
+          />
         </label>
+        <label className="admin-field">
+          <span>Phone</span>
+          <input type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="optional — e.g. +233241234567" />
+        </label>
+        {email.trim() === '' ? (
+          <details className="admin-field">
+            <summary>Already has a sign-in identity?</summary>
+            <label className="admin-field">
+              <span>Identity provider subject</span>
+              <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="only if your administrator gave you one" />
+            </label>
+          </details>
+        ) : null}
         <button type="submit" className="primary-action pressable" disabled={act.busy || username.trim().length < 2 || displayName.trim() === ''}>
           Add
         </button>
@@ -189,7 +229,8 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
               <div className="admin-row">
                 <strong>{u.displayName}</strong>
                 <span className="admin-meta">
-                  {u.username} · {u.status.toLowerCase()} · {u.linkedToIdentityProvider ? 'linked to sign-in' : 'not linked'} ·{' '}
+                  {u.username}
+                  {u.email ? ` · ${u.email}` : ''} · {u.status.toLowerCase()} · {u.linkedToIdentityProvider ? 'can sign in' : 'no sign-in yet'} ·{' '}
                   {u.openSessions} open session(s)
                 </span>
               </div>
@@ -384,9 +425,15 @@ export function DevicesAdmin({ apiOptions }: Props): ReactNode {
             {issued.code !== null ? (
               <>
                 <p className="enrol-code-display">{issued.code}</p>
+                {issued.enrolUrl !== null ? (
+                  <QrCode value={issued.enrolUrl} label={`Enrolment QR code for ${issued.code}`} />
+                ) : null}
                 <p>
-                  Type this on the device within 15 minutes ({new Date(issued.expiresAt).toLocaleTimeString()}). It works once.
-                  It is not stored anywhere — if it is lost, issue another.
+                  {issued.enrolUrl !== null
+                    ? 'Scan the QR code with the new device’s camera, or type the code on it, '
+                    : 'Type this on the device '}
+                  within 15 minutes ({new Date(issued.expiresAt).toLocaleTimeString()}). It works once. It is not stored
+                  anywhere — if it is lost, issue another.
                 </p>
               </>
             ) : (
@@ -472,6 +519,265 @@ export function DevicesAdmin({ apiOptions }: Props): ReactNode {
                     }
                   >
                     Revoke this device
+                  </button>
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Locations
+// ---------------------------------------------------------------------------
+
+/** Product chrome for the platform's location kinds. The tenant's own words are its location TYPES. */
+const KIND_LABEL: Readonly<Record<CreatableLocationKind, string>> = {
+  OUTLET: 'Selling location',
+  WAREHOUSE: 'Warehouse (holds stock, does not sell)',
+  GROUP: 'Group (a region or area — holds no stock)',
+};
+const kindLabel = (k: string): string => (k in KIND_LABEL ? KIND_LABEL[k as CreatableLocationKind] : k.toLowerCase());
+
+export interface LocationNode {
+  readonly location: AdminLocation;
+  readonly depth: number;
+}
+
+/**
+ * The network as an indented list, parents before children, siblings by
+ * name. Transit nodes are the server's bookkeeping for stock on the road and
+ * are never shown. A node whose parent is missing from the list (it should
+ * not happen) is shown at the top level rather than dropped.
+ */
+export function locationTree(all: readonly AdminLocation[]): LocationNode[] {
+  const shown = all.filter((l) => l.kind !== 'TRANSIT');
+  const ids = new Set(shown.map((l) => l.id));
+  const children = new Map<string | null, AdminLocation[]>();
+  for (const l of shown) {
+    const parent = l.parentId !== null && ids.has(l.parentId) ? l.parentId : null;
+    children.set(parent, [...(children.get(parent) ?? []), l]);
+  }
+  const out: LocationNode[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null, depth: number): void => {
+    for (const l of [...(children.get(parent) ?? [])].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (seen.has(l.id)) continue;
+      seen.add(l.id);
+      out.push({ location: l, depth });
+      walk(l.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
+}
+
+export function LocationsAdmin({ apiOptions }: Props): ReactNode {
+  const o = apiOptions ?? {};
+  const locations = useApiQuery(() => fetchAdminLocations(o), []);
+  const types = useApiQuery(() => fetchLocationTypes(o), []);
+  const act = useAct();
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [kind, setKind] = useState<CreatableLocationKind>('OUTLET');
+  const [parentId, setParentId] = useState<string | null>(null);
+  const [typeId, setTypeId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; name: string; code: string } | null>(null);
+  const [closing, setClosing] = useState<string | null>(null);
+
+  const locs = locations.state.status === 'ready' ? locations.state.data : [];
+  const typeList: readonly AdminLocationType[] = types.state.status === 'ready' ? types.state.data : [];
+  const tree = useMemo(() => locationTree(locs), [locs]);
+  // In tree order, so the head office comes first and regions follow it.
+  const groups = tree.map((n) => n.location).filter((l) => l.kind === 'GROUP' && l.isActive);
+  const parent = parentId ?? (groups.find((g) => g.parentId === null)?.id ?? null);
+  const typeName = (id: string | null): string | null => typeList.find((t) => t.id === id)?.name ?? null;
+
+  return (
+    <section className="admin-screen" aria-label="Locations">
+      <header className="admin-head">
+        <h1>Locations</h1>
+        <p>
+          Your branches, warehouses and the groups they sit in. A new selling location gets its own receipt numbers; a
+          device placed under a group syncs every location in it.
+        </p>
+      </header>
+
+      <form
+        className="admin-card admin-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (parent === null) return;
+          act.run(
+            () =>
+              createLocation(
+                { idempotencyKey: key(), name: name.trim(), code: code.trim(), kind, parentId: parent, locationTypeId: typeId },
+                o,
+              ),
+            () => {
+              setName('');
+              setCode('');
+              locations.refresh();
+            },
+          );
+        }}
+      >
+        <h2>Add a location</h2>
+        <label className="admin-field">
+          <span>Name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Kumasi Adum" />
+        </label>
+        <label className="admin-field">
+          <span>Code</span>
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder="e.g. KSI-01 — printed on receipts"
+            autoCapitalize="characters"
+            autoComplete="off"
+            maxLength={16}
+          />
+        </label>
+        <label className="admin-field">
+          <span>What it is</span>
+          <select value={kind} onChange={(e) => setKind(e.target.value as CreatableLocationKind)}>
+            {CREATABLE_LOCATION_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {KIND_LABEL[k]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="admin-field">
+          <span>Inside</span>
+          <select value={parent ?? ''} onChange={(e) => setParentId(e.target.value === '' ? null : e.target.value)}>
+            {groups.length === 0 ? <option value="">Loading…</option> : null}
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name} ({g.code})
+              </option>
+            ))}
+          </select>
+        </label>
+        {typeList.length > 0 ? (
+          <label className="admin-field">
+            <span>Type</span>
+            <select value={typeId ?? ''} onChange={(e) => setTypeId(e.target.value === '' ? null : e.target.value)}>
+              <option value="">None</option>
+              {typeList.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <button
+          type="submit"
+          className="primary-action pressable"
+          disabled={act.busy || name.trim() === '' || code.trim() === '' || parent === null}
+        >
+          Add location
+        </button>
+      </form>
+      <Refusal error={act.error} />
+
+      {locations.state.status === 'failed' ? <Refusal error={locations.state.failure.message} /> : null}
+      {locations.state.status === 'ready' ? (
+        <ul className="admin-list location-tree">
+          {tree.map(({ location: l, depth }) => (
+            <li
+              key={l.id}
+              className={l.isActive ? 'admin-card' : 'admin-card retired'}
+              style={{ marginInlineStart: `${Math.min(depth, 4) * 1.5}rem` }}
+            >
+              <div className="admin-row">
+                <strong>{l.name}</strong>
+                <span className="admin-meta">
+                  {l.code} · {kindLabel(l.kind)}
+                  {typeName(l.locationTypeId) !== null ? ` · ${typeName(l.locationTypeId)}` : ''}
+                  {l.isActive ? '' : ' · closed'}
+                </span>
+              </div>
+              {l.isActive ? (
+                <div className="admin-actions">
+                  <button
+                    type="button"
+                    className="secondary-action pressable"
+                    onClick={() => setEditing(editing?.id === l.id ? null : { id: l.id, name: l.name, code: l.code })}
+                  >
+                    Rename…
+                  </button>
+                  {l.parentId !== null ? (
+                    <button
+                      type="button"
+                      className="secondary-action pressable danger"
+                      onClick={() => setClosing(closing === l.id ? null : l.id)}
+                    >
+                      Close…
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {editing?.id === l.id ? (
+                <form
+                  className="admin-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act.run(
+                      () =>
+                        updateLocation(
+                          { idempotencyKey: key(), locationId: l.id, name: editing.name.trim(), code: editing.code.trim() },
+                          o,
+                        ),
+                      () => {
+                        setEditing(null);
+                        locations.refresh();
+                      },
+                    );
+                  }}
+                >
+                  <label className="admin-field">
+                    <span>Name</span>
+                    <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+                  </label>
+                  <label className="admin-field">
+                    <span>Code</span>
+                    <input
+                      value={editing.code}
+                      maxLength={16}
+                      onChange={(e) => setEditing({ ...editing, code: e.target.value.toUpperCase() })}
+                    />
+                  </label>
+                  <p className="admin-meta">
+                    A new code prints on receipts from now on. Receipts already issued keep the old one.
+                  </p>
+                  <button type="submit" className="primary-action pressable" disabled={act.busy}>
+                    Save
+                  </button>
+                </form>
+              ) : null}
+              {closing === l.id ? (
+                <div className="admin-form">
+                  <p className="admin-meta">
+                    Closing a location stops it trading and stops devices syncing it. Its history stays. It cannot close
+                    while it holds stock, has an open till, or still has open locations inside it.
+                  </p>
+                  <button
+                    type="button"
+                    className="primary-action pressable danger"
+                    disabled={act.busy}
+                    onClick={() =>
+                      act.run(() => deactivateLocation({ idempotencyKey: key(), locationId: l.id }, o), () => {
+                        setClosing(null);
+                        locations.refresh();
+                      })
+                    }
+                  >
+                    Close {l.name}
                   </button>
                 </div>
               ) : null}

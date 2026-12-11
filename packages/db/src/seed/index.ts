@@ -30,3 +30,10 @@ export {
   type ApplyReorderPointsResult,
   type ApplyTemplateResult,
 } from './template.js';
+export {
+  applyGenericTemplate,
+  GENERIC_ROLES,
+  GENERIC_TEMPLATE_ID,
+  GENERIC_TEMPLATE_VERSION,
+  type ApplyGenericTemplateResult,
+} from './generic.js';

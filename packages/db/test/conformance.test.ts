@@ -129,9 +129,16 @@ const PLATFORM_TABLES: Record<
   // reachable only through SECURITY DEFINER functions; app_user holds nothing.
   enrolment_code_route: { class: 'tenant-keyed', keyColumn: 'tenant_id', appUserSelect: false },
   device_key_route: { class: 'tenant-keyed', keyColumn: 'tenant_id', appUserSelect: false },
+  // Invite routing (0036): token hash -> tenant, the same shape and reasoning.
+  account_invite_route: { class: 'tenant-keyed', keyColumn: 'tenant_id', appUserSelect: false },
   job_run: { class: 'operator-only' },
   ops_alert: { class: 'operator-only' },
   restore_drill: { class: 'operator-only' },
+  // Every operator-plane act (0036); the tenant it is about is subject_tenant_id.
+  operator_audit: { class: 'operator-only' },
+  // Demo requests (0039): no tenant owns a lead. Reached by app_user only
+  // through platform.submit_demo_request(), never by a grant on the table.
+  demo_request: { class: 'operator-only' },
 };
 
 const WRITE_PRIVILEGES = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] as const;

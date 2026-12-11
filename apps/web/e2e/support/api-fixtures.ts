@@ -31,6 +31,7 @@ export const FIXTURE_CAPABILITIES: readonly string[] = [
   'admin.user.manage',
   'admin.device.enrol',
   'admin.role.manage',
+  'admin.location.manage',
 ];
 
 export function permissionsFor(codes: readonly string[]): ProcedureHandler {
@@ -202,8 +203,39 @@ const lowStock: ProcedureHandler = () => {
 
 const ROLE_ID = '01930000-0000-7000-8030-000000000001';
 
-const adminLocations: ProcedureHandler = () =>
-  LOCATIONS.map((l) => ({ id: l.locationId, code: l.locationCode, name: l.locationName, kind: 'OUTLET', parentId: null }));
+const ROOT_LOCATION = '01930000-0000-7000-8030-0000000000f0';
+const BRANCH_TYPE = '01930000-0000-7000-8030-0000000000f1';
+
+const adminLocations: ProcedureHandler = () => [
+  { id: ROOT_LOCATION, code: 'HQ', name: 'Fixture head office', kind: 'GROUP', parentId: null, isActive: true, locationTypeId: null, timezone: 'Africa/Accra' },
+  ...LOCATIONS.map((l) => ({
+    id: l.locationId,
+    code: l.locationCode,
+    name: l.locationName,
+    kind: 'OUTLET',
+    parentId: ROOT_LOCATION,
+    isActive: true,
+    locationTypeId: BRANCH_TYPE,
+    timezone: 'Africa/Accra',
+  })),
+];
+
+/** A business part-way through setting up, so the dashboard's checklist card is laid out at every size. */
+const setupChecklist: ProcedureHandler = () => ({
+  tenantStatus: 'provisioning',
+  steps: {
+    locations: { done: true, outlets: LOCATIONS.length },
+    catalogue: { done: true, products: 219, priced: 219 },
+    openingStock: { done: false, locationsWithStock: 0 },
+    staffAndDevices: { done: true, people: 2, devices: 2, sellingDevices: 1 },
+    receiptNumbering: {
+      done: false,
+      missing: [{ id: LOC2, code: 'OUT-02', name: 'Test outlet two with a rather long name for a narrow phone' }],
+    },
+    books: { done: true, postableAccounts: 42 },
+    goLive: { done: false, ratesInForce: 3, unconfirmedTaxCodes: ['VAT-STD', 'NHIL', 'GETFUND'] },
+  },
+});
 
 const adminUsers: ProcedureHandler = () => [
   {
@@ -310,7 +342,9 @@ export function defaultProcedures(codes: readonly string[] = FIXTURE_CAPABILITIE
     'reports.cashPosition': cashPosition,
     'reports.stockOnHand': stockOnHand,
     'inventory.lowStock': lowStock,
-    'admin.locations': adminLocations,
+    'admin.locations.list': adminLocations,
+    'admin.locations.types': () => [{ id: BRANCH_TYPE, code: 'BRANCH', name: 'Branch' }],
+    'setup.checklist': setupChecklist,
     'admin.users.list': adminUsers,
     'admin.roles.list': adminRoles,
     'admin.catalogue': adminCatalogue,

@@ -8,7 +8,7 @@
  * here and never reaches a handler (02 §2.7 "drain before wipe"); a request
  * the revocation store cannot vouch for is answered `503` here (§2.2 step 4).
  */
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import {
   fastifyTRPCPlugin,
@@ -16,6 +16,9 @@ import {
 } from '@trpc/server/adapters/fastify';
 import { authenticateRequest, requestAuth, type ContextOptions } from './context.js';
 import { registerIdentityRoutes } from './identity/routes.js';
+import { registerOperatorRoutes, type OperatorPlane } from './operator/routes.js';
+import type { PreTenantRunner } from './db.js';
+import { registerDemoRequestRoute, type PublicLeadsOptions } from './public/demo-requests.js';
 import { registerRateLimit, type RateLimitOptions } from './rate-limit.js';
 import type { ReadinessResult } from './readiness.js';
 import { appRouter } from './routers/index.js';
@@ -46,6 +49,18 @@ export interface BuildServerOptions extends ContextOptions {
    * which has no origin and needs none).
    */
   corsOrigins?: readonly string[] | undefined;
+  /**
+   * The operator plane (operator/routes.ts). Absent → /operator/* is a 404.
+   * Its own token audience, its own tRPC instance, its own authentication:
+   * the tenant onRequest hook below never sees /operator paths.
+   */
+  operator?: OperatorPlane | undefined;
+  /**
+   * The public plane: POST /public/demo-requests from the marketing site
+   * (public/demo-requests.ts). Absent → /public/* is a 404. Writes through
+   * platform.submit_demo_request() as app_user with no tenant.
+   */
+  publicLeads?: (PublicLeadsOptions & { preTenant: PreTenantRunner }) | undefined;
 }
 
 /** Routes whose identity comes from the request's own DPoP proof, not a token. */
@@ -68,15 +83,22 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
   // Before anything else, so a limited request does no other work.
   if (opts.rateLimit) registerRateLimit(app, opts.rateLimit);
 
-  if (opts.corsOrigins && opts.corsOrigins.length > 0) {
-    const allowed = new Set(opts.corsOrigins);
-    await app.register(cors, {
-      origin: (origin, cb) => {
-        // Same-origin/non-browser callers send no Origin header — allow them;
-        // they are not subject to the browser's cross-origin rules anyway.
-        if (!origin) return cb(null, true);
-        cb(null, allowed.has(origin));
-      },
+  // Two planes, two allow-lists. The PWA's origins may call the tenant routes
+  // and never /operator/*; the operator console's ONE origin may call
+  // /operator/* and nothing else. Neither page can drive the other plane even
+  // with a credential in hand, and a third origin can drive neither.
+  const tenantOrigins = new Set(opts.corsOrigins ?? []);
+  const operatorOrigin = opts.operator?.webOrigin ?? null;
+  const marketingOrigin = opts.publicLeads?.marketingOrigin ?? null;
+  if (operatorOrigin !== null && tenantOrigins.has(operatorOrigin)) {
+    // Listing the console in CORS_ORIGINS would let it drive tenant routes too.
+    throw new Error('CORS_ORIGINS must not include OPERATOR_WEB_URL — the console reaches /operator/* through OPERATOR_WEB_URL alone');
+  }
+  if (marketingOrigin !== null && (tenantOrigins.has(marketingOrigin) || marketingOrigin === operatorOrigin)) {
+    throw new Error('MARKETING_ORIGIN must be its own origin — not in CORS_ORIGINS and not OPERATOR_WEB_URL');
+  }
+  if (tenantOrigins.size > 0 || operatorOrigin !== null || marketingOrigin !== null) {
+    const base = {
       methods: ['GET', 'POST', 'OPTIONS'],
       // `dpop` carries the device's proof-of-possession on every request.
       allowedHeaders: ['authorization', 'content-type', 'dpop'],
@@ -84,6 +106,20 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
       // browser must not be told to attach ambient credentials.
       credentials: false,
       maxAge: 86400,
+    };
+    await app.register(cors, () => async (req: FastifyRequest) => {
+      const origin = req.headers.origin;
+      // Same-origin/non-browser callers send no Origin header — allow them;
+      // they are not subject to the browser's cross-origin rules anyway.
+      if (!origin) return { ...base, origin: true };
+      const path = req.url.split('?')[0] ?? '';
+      // The marketing site reaches /public/* alone, and nothing else does.
+      const allowed = path.startsWith('/operator/')
+        ? origin === operatorOrigin
+        : path.startsWith('/public/')
+          ? origin === marketingOrigin
+          : tenantOrigins.has(origin);
+      return { ...base, origin: allowed };
     });
   }
 
@@ -100,6 +136,9 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
     }
     req.erpAuth = outcome;
   });
+
+  if (opts.operator) await registerOperatorRoutes(app, opts.operator, { publicUrl: opts.publicUrl });
+  if (opts.publicLeads) await registerDemoRequestRoute(app, opts.publicLeads.preTenant, opts.publicLeads);
 
   await app.register(fastifyTRPCPlugin, {
     prefix: '/trpc',

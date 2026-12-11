@@ -31,7 +31,7 @@ import {
 } from '@erp/contracts';
 import { createDpopProof, type DeviceKey } from './dpop';
 import { leaseVerdict, verifyLease, type HeldLease, type LeaseVerdict } from './lease';
-import { exchangeCode, fetchAuthConfig, prepareSignIn, type PendingSignIn } from './oidc';
+import { fetchAuthConfig, prepareSignIn, readCallback, type PendingSignIn } from './oidc';
 import {
   MAX_PIN_ATTEMPTS,
   argon2idKdf,
@@ -95,6 +95,8 @@ export class AuthError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    /** For `second_factor_required`: where the person adds an authenticator app. */
+    readonly accountUrl: string | null = null,
   ) {
     super(message);
     this.name = 'AuthError';
@@ -181,6 +183,11 @@ export class DeviceAuth {
     return { kind: 'signed-out', device, users: await this.users() };
   }
 
+  /** The API origin and fetch this client talks to — for the invite calls, which need no device key. */
+  get api(): { readonly url: string; readonly fetchFn: typeof fetch } {
+    return { url: this.opts.apiUrl, fetchFn: this.fetchFn };
+  }
+
   /** The unlocked user's session, or null. Synchronous: for request headers and the shell. */
   current(): ActiveSession | null {
     return this.active?.session ?? null;
@@ -200,11 +207,25 @@ export class DeviceAuth {
    * DPoP proof from it so the server knows the key is really ours.
    */
   async enrol(code: string, appVersion?: string): Promise<EnrolResponse> {
+    return this.enrolAt('/auth/enrol', { code }, appVersion);
+  }
+
+  /**
+   * Enrol the business's FIRST device from the owner's onboarding link
+   * (PR C). The same key ceremony as a code: a fresh non-extractable key, a
+   * DPoP proof from it. The link stands in for the code and is consumed in
+   * the same transaction; the tenant comes from the link, never from here.
+   */
+  async enrolByInvite(token: string, appVersion?: string): Promise<EnrolResponse> {
+    return this.enrolAt('/onboard/enrol', { token }, appVersion);
+  }
+
+  private async enrolAt(path: string, credential: Record<string, string>, appVersion?: string): Promise<EnrolResponse> {
     if (await this.device()) throw new AuthError('already_enrolled', 'this device is already enrolled');
     const keyPair = await generateDeviceKeyPair();
     const publicJwk = await exportPublicJwk(keyPair.publicKey);
     const jkt = await jwkThumbprint(publicJwk);
-    const url = `${this.opts.apiUrl}/auth/enrol`;
+    const url = `${this.opts.apiUrl}${path}`;
     const res = await this.fetchFn(url, {
       method: 'POST',
       headers: {
@@ -212,7 +233,7 @@ export class DeviceAuth {
         dpop: await createDpopProof({ privateKey: keyPair.privateKey, publicJwk }, 'POST', url, undefined, this.now()),
       },
       body: JSON.stringify({
-        code,
+        ...credential,
         publicJwk,
         idempotencyKey: crypto.randomUUID(),
         ...(appVersion ? { appVersion } : {}),
@@ -250,21 +271,33 @@ export class DeviceAuth {
     return url;
   }
 
-  /** The IdP sent us back: exchange the code, then open a session on OUR API. */
+  /**
+   * The IdP sent us back with a code: hand it, with the PKCE verifier, to OUR
+   * API, which exchanges it at the IdP and opens a session. This page never
+   * talks to the IdP's token endpoint.
+   */
   async completeSignIn(callbackUrl: string): Promise<SessionResponse> {
     const raw = this.opts.pendingStore?.getItem(PENDING_KEY);
     this.opts.pendingStore?.removeItem(PENDING_KEY);
     if (!raw) throw new AuthError('no_pending_sign_in', 'no sign-in was started on this device');
     const pending = JSON.parse(raw) as PendingSignIn;
-    const idToken = await exchangeCode(callbackUrl, pending, this.fetchFn, this.now());
+    const code = readCallback(callbackUrl, pending, this.now());
     const { key } = await this.deviceKey();
     const url = `${this.opts.apiUrl}/auth/session`;
     const res = await this.fetchFn(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', dpop: await createDpopProof(key, 'POST', url, undefined, this.now()) },
-      body: JSON.stringify({ idToken, nonce: pending.nonce }),
+      body: JSON.stringify({ code, codeVerifier: pending.verifier, redirectUri: pending.redirectUri, nonce: pending.nonce }),
     });
-    const session = await this.parseSession(res);
+    let session: SessionResponse;
+    try {
+      session = await this.parseSession(res);
+    } catch (err) {
+      if (err instanceof AuthError && err.code === 'second_factor_required') {
+        throw new AuthError(err.code, err.message, pending.accountUrl ?? null);
+      }
+      throw err;
+    }
     this.pendingSession = session;
     this.emit();
     return session;

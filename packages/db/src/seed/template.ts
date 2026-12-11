@@ -52,7 +52,8 @@ function slug(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-async function batchInsert(
+/** Shared with the generic template (./generic.ts). Not part of the package API. */
+export async function batchInsert(
   tx: Queryable,
   table: string,
   columns: string[],
@@ -98,7 +99,8 @@ async function moduleWrite(tx: Queryable, tenantId: string, module: string): Pro
   return writeId;
 }
 
-const MOVEMENT_REASONS: { code: string; name: string }[] = [
+/** Shared with the generic template: reason codes are vocabulary, not trade. */
+export const MOVEMENT_REASONS: readonly { code: string; name: string }[] = [
   { code: 'OPENING', name: 'Opening balance' },
   { code: 'DAMAGE', name: 'Damaged goods' },
   { code: 'THEFT', name: 'Theft / shrinkage' },
@@ -560,6 +562,33 @@ export async function applyTemplate(tx: Queryable, tenantId: string): Promise<Ap
     );
   }
 
+  // --- module: sequence_defaults (0037) --------------------------------------
+  // The receipt format a location this tenant ADDS LATER is numbered with
+  // (`admin.locations.create`). The same format applySequenceCounters gives
+  // the template's own outlets; the block size is the template's default,
+  // because a later location has no type the template sized it for.
+  {
+    const writeId = await moduleWrite(tx, tenantId, 'sequence_defaults');
+    await batchInsert(
+      tx,
+      'app.sequence_default',
+      ['tenant_id', 'id', 'write_id', 'hlc', 'sequence_key', 'block_size', 'number_format', 'number_prefix',
+       'origin_template_id', 'origin_ref'],
+      [[
+        tenantId,
+        rowId(tenantId, 'seqdefault:RECEIPT'),
+        writeId,
+        hlcClock.next(),
+        'RECEIPT',
+        SEQUENCE_BLOCK_SIZE_DEFAULT,
+        RECEIPT_NUMBER_FORMAT,
+        RECEIPT_NUMBER_PREFIX,
+        TEMPLATE_ID,
+        'seqdefault:RECEIPT',
+      ]],
+    );
+  }
+
   return { templateId: TEMPLATE_ID, templateVersion: TEMPLATE_VERSION, founderPending };
 }
 
@@ -648,18 +677,29 @@ const SEQUENCE_BLOCK_SIZE_BY_TYPE: Record<string, number> = {
   MICRO: 500,
 };
 const SEQUENCE_BLOCK_SIZE_DEFAULT = 500;
+const RECEIPT_NUMBER_FORMAT = '{location_code}-{prefix}-{n:06d}';
+const RECEIPT_NUMBER_PREFIX = 'RCT';
 
+/** Give each selling location without one a RECEIPT counter. Returns how many were added. */
 export async function applySequenceCounters(tx: Queryable, tenantId: string): Promise<number> {
   const writeId = await moduleWrite(tx, tenantId, 'sequence_counters');
 
   // Selling locations only: a GROUP node has no till and a TRANSIT node is a
-  // stock waypoint, not a place a receipt is printed.
+  // stock waypoint, not a place a receipt is printed. And only those with no
+  // live RECEIPT counter yet: a branch added through admin.locations.create
+  // already has one under ITS deterministic id, and a recoded branch's
+  // code-keyed id below would differ from the one it was given — either way
+  // the (location, key) unique index would refuse a second.
   const outlets = await tx.query<{ id: string; code: string; type_code: string | null }>(
     `select l.id, l.code, lt.code as type_code
        from app.location l
        left join app.location_type lt
          on lt.tenant_id = l.tenant_id and lt.id = l.location_type_id and lt.deleted_at is null
       where l.kind = 'OUTLET' and l.deleted_at is null
+        and not exists (
+          select 1 from app.sequence_counter sc
+           where sc.tenant_id = l.tenant_id and sc.location_id = l.id
+             and sc.sequence_key = 'RECEIPT' and sc.deleted_at is null)
       order by l.code`,
   );
   if (outlets.rows.length === 0) return 0;
@@ -685,8 +725,8 @@ export async function applySequenceCounters(tx: Queryable, tenantId: string): Pr
         o.id,
         1,
         size,
-        '{location_code}-{prefix}-{n:06d}',
-        'RCT',
+        RECEIPT_NUMBER_FORMAT,
+        RECEIPT_NUMBER_PREFIX,
         TEMPLATE_ID,
         ref,
       ];

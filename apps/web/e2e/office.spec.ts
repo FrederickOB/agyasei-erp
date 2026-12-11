@@ -1,7 +1,8 @@
 /**
  * The back office (the laptop's room, ADR-0003 A1): the dashboard and reports
  * render from the server's answers, and the admin screens — People, Devices,
- * Roles — render the fixture lists. Run at every size: the office is a laptop
+ * Roles, Locations — render the fixture lists. The dashboard's "Getting set
+ * up" card is laid out from a part-done checklist. Run at every size: the office is a laptop
  * room first, but a phone is "either room" and must not scroll sideways.
  *
  * Each screen is asserted to have rendered from REAL answers: the fixture
@@ -22,6 +23,8 @@ test('dashboard and reports render from the server’s answers', async ({ device
   // The dashboard composes tiles from what the session holds.
   await expect(main.getByText('Test outlet one').first()).toBeVisible();
   await expect(main.locator('svg').first()).toBeVisible(); // a chart drew
+  await expect(main.getByRole('heading', { name: 'Getting set up' })).toBeVisible();
+  await expect(main.getByText('4 of 7 done')).toBeVisible();
   await expect(main).not.toContainText(UNREADABLE);
   await expect(main.locator('[aria-busy="true"]')).toHaveCount(0);
   await expectNoHorizontalScroll(page, `${where}: dashboard`);
@@ -42,6 +45,7 @@ for (const [tab, heading, expected] of [
   ['People', 'People', ['Fixture Manager With A Rather Long Display Name', 'Fixture Cashier']],
   ['Devices', 'Devices', ['Counter tablet 1', 'Back-office laptop']],
   ['Roles', 'Roles', ['Counter manager', 'Counter']],
+  ['Locations', 'Locations', ['Fixture head office', 'Test outlet one', 'Test outlet two']],
 ] as const) {
   test(`admin: ${tab} renders the server’s list`, async ({ device, page, api }) => {
     const where = test.info().project.name;
