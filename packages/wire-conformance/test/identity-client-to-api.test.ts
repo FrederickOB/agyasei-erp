@@ -10,7 +10,9 @@
  *   · the DPoP proofs WebCrypto produces verify under the server's verifier,
  *     and the thumbprint the client computes is the one the server binds;
  *   · the authorization-code + PKCE round trip, with the nonce bound to the
- *     device key, signs a person in end to end;
+ *     device key, signs a person in end to end — the PWA hands the code and
+ *     verifier to the API, the API exchanges it, and the PAGE NEVER CONNECTS
+ *     TO THE IdP (which is what lets its CSP connect-src omit it);
  *   · the lease the server signs verifies under the pins the client keeps;
  *   · a revocation reaches the client as 423, the outbox drains to REVIEW,
  *     and the device wipes only after the server has every write.
@@ -33,20 +35,38 @@ let outlet: string;
 const fastKdf: PinKdf = async (pin, salt) =>
   new Uint8Array(createHash('sha256').update(`${pin}:${Buffer.from(salt).toString('hex')}`).digest());
 
-/** The socket: API calls go through app.inject; the IdP's token endpoint is simulated. */
+/**
+ * The IdP, as the API sees it: the token endpoint of a real provider — PKCE
+ * verified against the challenge in the authorize URL, redirect URI matched,
+ * nonce echoed. Only the API's identity service calls it.
+ */
+const idp = { authorizeUrl: null as string | null, sub: '' };
+const idpFetch = (async (input: string | URL, init?: RequestInit) => {
+  const url = new URL(String(input));
+  if (url.toString() !== `${IDP_ISSUER}/token`) return new Response('{}', { status: 404 });
+  const form = new URLSearchParams(String(init?.body));
+  const auth = new URL(idp.authorizeUrl!);
+  const challenge = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url');
+  if (challenge !== auth.searchParams.get('code_challenge') || form.get('redirect_uri') !== auth.searchParams.get('redirect_uri')) {
+    return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+  }
+  const idToken = await rig.idToken(idp.sub, auth.searchParams.get('nonce')!);
+  return new Response(JSON.stringify({ id_token: idToken }), { status: 200 });
+}) as typeof fetch;
+
+/**
+ * The PAGE's socket: API calls go through app.inject. A connection to the IdP
+ * from the page is a failure — the browser only navigates there.
+ */
+const pageHitIdp: string[] = [];
 function makeFetch(sub: string, authorizeUrl: { current: string | null }): typeof fetch {
   return (async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
+    idp.sub = sub;
+    idp.authorizeUrl = authorizeUrl.current;
     if (url.origin === new URL(IDP_ISSUER).origin) {
-      // A real provider's token endpoint: PKCE verified, nonce echoed.
-      const form = new URLSearchParams(String(init?.body));
-      const auth = new URL(authorizeUrl.current!);
-      const challenge = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url');
-      if (challenge !== auth.searchParams.get('code_challenge')) {
-        return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
-      }
-      const idToken = await rig.idToken(sub, auth.searchParams.get('nonce')!);
-      return new Response(JSON.stringify({ id_token: idToken }), { status: 200 });
+      pageHitIdp.push(url.toString());
+      throw new TypeError('the page may not connect to the IdP (CSP connect-src)');
     }
     const headers: Record<string, string> = {};
     new Headers(init?.headers).forEach((v, k) => {
@@ -76,7 +96,7 @@ function pendingStore(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
 }
 
 beforeAll(async () => {
-  rig = await createIdentityRig();
+  rig = await createIdentityRig({ fetchFn: idpFetch });
   tenant = await rig.h.provisionTenant('wire-identity');
   await rig.h.applyTemplate(tenant, true);
   outlet = (await rig.h.firstOutlet(tenant)).id;
@@ -114,6 +134,7 @@ describe('the PWA device controller against the real identity routes', () => {
       `http://pwa.test/auth/callback?code=c0de&state=${a.searchParams.get('state')}`,
     );
     expect(session.userId).toBe(userId);
+    expect(pageHitIdp).toEqual([]);
     expect((await auth.phase()).kind).toBe('pin-setup');
     await auth.setPin('246810');
     expect((await auth.phase()).kind).toBe('unlocked');

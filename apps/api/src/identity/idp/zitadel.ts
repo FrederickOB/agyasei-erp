@@ -30,6 +30,11 @@ export type ZitadelCredential =
 export interface ZitadelOptions {
   /** The issuer — `iss` on Zitadel's id_tokens, and the JWT-profile audience. */
   readonly issuer: string;
+  /**
+   * The namespace subjects are recorded under (OIDC_SUBJECT_ISSUER). Defaults
+   * to `issuer`; differs only after the instance moved to a custom domain.
+   */
+  readonly subjectIssuer?: string | undefined;
   /** Base URL of the API. Defaults to the issuer (Zitadel Cloud serves both). */
   readonly apiUrl?: string | undefined;
   /** Organisation people are created in and searched within. */
@@ -158,7 +163,7 @@ export function createZitadelIdp(opts: ZitadelOptions): IdpAdminClient {
   }
 
   return {
-    issuer,
+    issuer: opts.subjectIssuer ?? issuer,
     findByEmail: (email) =>
       list({ emailQuery: { emailAddress: email.toLowerCase(), method: 'TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE' } }),
     async findByUsername(username) {

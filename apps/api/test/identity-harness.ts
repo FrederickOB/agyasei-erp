@@ -30,6 +30,12 @@ export const API = 'http://api.test';
 export const ISSUER = 'http://api.test';
 export const IDP_ISSUER = 'https://idp.test/realms/erp';
 export const CLIENT_ID = 'erp-pwa';
+/**
+ * What a password + TOTP sign-in at Zitadel puts in `amr`. The rig's default,
+ * so suites about other things sign in as people who did their second step;
+ * the second-factor suite passes its own.
+ */
+export const AMR_TWO_FACTORS: readonly string[] = ['pwd', 'otp', 'mfa'];
 
 export interface TestDevice {
   privateKey: KeyLike;
@@ -89,7 +95,7 @@ export interface IdentityRig {
   enrol(device: TestDevice, code: string, opts?: { key?: string; remote?: string }): Promise<{ status: number; body: Record<string, unknown> }>;
   /** A user linked to IdP subject `sub`, holding a template role at a node. */
   linkedUser(tenantId: string, sub: string, roleRef: string, scopeLocationId: string): Promise<string>;
-  signIn(device: TestDevice, sub: string, nonceSuffix?: string): Promise<{ status: number; body: Record<string, unknown> }>;
+  signIn(device: TestDevice, sub: string, nonceSuffix?: string, opts?: { amr?: readonly string[] | null }): Promise<{ status: number; body: Record<string, unknown> }>;
   signedIn(device: TestDevice, sub: string): Promise<SignedIn>;
   call(device: TestDevice, s: { accessToken: string }, method: 'GET' | 'POST', path: string, body?: unknown, opts?: { scheme?: string; proof?: string | null }): Promise<{ status: number; body: Record<string, unknown> }>;
   trpcQuery(device: TestDevice, s: { accessToken: string }, path: string, input?: unknown): Promise<{ status: number; body: Record<string, unknown> }>;
@@ -98,11 +104,12 @@ export interface IdentityRig {
 
 export async function createIdentityRig(
   serviceOverrides: Partial<IdentityServiceOptions> = {},
+  oidcOverrides: Partial<Pick<OidcConfig, 'subjectIssuer' | 'accountUrl'>> = {},
 ): Promise<IdentityRig> {
   const h = await createApiHarness();
   const { privateKey: idpPrivate, publicKey: idpPublic } = await generateKeyPair('ES256');
   const idpJwk = { ...(await exportJWK(idpPublic)), kid: 'idp-1', alg: 'ES256' };
-  const oidcConfig: OidcConfig = { issuer: IDP_ISSUER, clientId: CLIENT_ID, algorithms: ['ES256'], scope: 'openid profile' };
+  const oidcConfig: OidcConfig = { issuer: IDP_ISSUER, clientId: CLIENT_ID, algorithms: ['ES256'], scope: 'openid profile', ...oidcOverrides };
   const verifier = createIdTokenVerifier(oidcConfig, {
     keys: createLocalJWKSet({ keys: [idpJwk] }),
     discovery: {
@@ -143,7 +150,7 @@ export async function createIdentityRig(
     opts: { aud?: string; key?: KeyLike; iatOffsetS?: number } = {},
   ): Promise<string> {
     const now = Math.floor(Date.now() / 1000) + (opts.iatOffsetS ?? 0);
-    return new SignJWT({ nonce, ...extra })
+    return new SignJWT({ nonce, amr: [...AMR_TWO_FACTORS], ...extra })
       .setProtectedHeader({ alg: 'ES256', kid: 'idp-1' })
       .setIssuer(IDP_ISSUER)
       .setAudience(opts.aud ?? CLIENT_ID)
@@ -199,13 +206,20 @@ export async function createIdentityRig(
     return userId;
   }
 
-  async function signIn(device: TestDevice, sub: string, nonceSuffix = randomBytes(16).toString('base64url')) {
+  async function signIn(
+    device: TestDevice,
+    sub: string,
+    nonceSuffix = randomBytes(16).toString('base64url'),
+    signInOpts: { amr?: readonly string[] | null } = {},
+  ) {
     const nonce = `${device.jkt}.${nonceSuffix}`;
+    // amr: undefined → the rig default (two factors); null → no amr claim at all.
+    const extra = signInOpts.amr === undefined ? {} : { amr: signInOpts.amr === null ? undefined : [...signInOpts.amr] };
     const res = await app.inject({
       method: 'POST',
       url: '/auth/session',
       headers: { dpop: await device.proof('POST', '/auth/session') },
-      payload: { idToken: await idToken(sub, nonce), nonce },
+      payload: { idToken: await idToken(sub, nonce, extra), nonce },
     });
     return { status: res.statusCode, body: res.json() as Record<string, unknown> };
   }

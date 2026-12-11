@@ -131,4 +131,13 @@ describe('configuration fails closed', () => {
   it('a complete configuration builds a client bound to the issuer', () => {
     expect(idpFromEnv({ IDP_PROVIDER: 'zitadel', ...base })?.issuer).toBe(ISSUER);
   });
+  it('after a move to a custom domain, people are recorded under OIDC_SUBJECT_ISSUER, not the new hostname', () => {
+    const moved = idpFromEnv({
+      IDP_PROVIDER: 'zitadel',
+      ...base,
+      OIDC_ISSUER: 'https://auth.product.example',
+      OIDC_SUBJECT_ISSUER: ISSUER,
+    });
+    expect(moved?.issuer).toBe(ISSUER);
+  });
 });

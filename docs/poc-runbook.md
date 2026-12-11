@@ -101,6 +101,28 @@ Each is `postgresql://<user>:<password>@<host>:<port>/postgres`, with **no** `ss
     `OIDC_ID_TOKEN_ALGS=RS256` to the API's Fly secrets. That is a deviation from §2.2 and must not
     reach production.
 4. **Users →** your user → copy its **User ID**. That is your `sub`, used in step 8.
+5. **Sign-in settings** — on the organisation (**Organization → Settings**, or **Default Settings**
+   for the instance). The sign-in page is Zitadel's own, hosted at your instance's hostname
+   (decision D1); our app never sees a password or a code.
+   - **Login behaviour:** username + password **on**; **register** (self-registration) **off**;
+     external identity providers **off**; **Force MFA off**. The API enforces the second factor
+     itself, per role (next point), so Zitadel needs no blanket rule.
+   - **Second factor:** **TOTP** (an authenticator app) on. Leave email and SMS codes off:
+     02-security §2.2 names TOTP. The API refuses to sign in anyone who holds a sensitive
+     permission — with the shipped roles, **everyone, counter staff included** (they close the
+     till) — unless the token says two factors were used. Each person adds an authenticator app
+     once, at Zitadel's set-up prompt after their password or at
+     `https://<your-instance-domain>/ui/console/users/me`.
+   - **Lockout:** maximum password attempts **10** (§2.2).
+   - **Branding:** your logo, primary colour and background so the hosted page looks like the app.
+   - Set `OIDC_ACCOUNT_URL=https://<your-instance-domain>/ui/console/users/me` on the API (step 5a)
+     so the app links people there when it asks for the second step.
+   - **Custom domain** (`auth.<product>`): **not on the free plan** — Zitadel Cloud includes one
+     from Pro (US$100/month, December 2026). The free plan keeps the instance hostname, branded.
+     The code already supports the move: production runbook, "Custom sign-in domain".
+
+Before you enrol a real device: add an authenticator app to **your own** Zitadel user (you will be
+the company's owner, which holds every sensitive permission), or your first sign-in is refused.
 
 ## 3. Identity keys
 
@@ -148,6 +170,7 @@ config is `infra/fly/poc-api.toml`.
    | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                     |
    | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                     |
    | `IDP_PROVIDER=zitadel`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` _(optional)_ | step 2: a service user with ORG_USER_MANAGER on the org; self-registration **off** |
+   | `OIDC_ACCOUNT_URL` | step 2.5: `https://<your-instance-domain>/ui/console/users/me` |
    | `JOBS_HEARTBEAT_URL`                                        | step 7.2                                                   |
    | `ALERT_WEBHOOK_URL` _(optional)_                            | step 7.3                                                   |
 

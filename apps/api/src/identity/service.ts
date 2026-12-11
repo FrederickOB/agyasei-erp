@@ -58,7 +58,7 @@ import {
 } from './enrolment-code.js';
 import type { KeyRing } from './keys.js';
 import { DEFAULT_LEASE_POLICY, leaseClaimsFor, signLease, type LeasePolicy } from './lease.js';
-import type { IdTokenVerifier, OidcConfig } from './oidc.js';
+import { CodeExchangeFailed, exchangeCode, secondFactorProved, type IdTokenVerifier, type OidcConfig } from './oidc.js';
 import {
   ENROL_PER_SOURCE_PER_HOUR,
   ENROL_PER_TENANT_PER_HOUR,
@@ -118,7 +118,31 @@ export interface IdentityServiceOptions {
   readonly revocationCacheMs?: number;
   readonly onAlert?: (alert: IdentityAlert) => void;
   readonly nowMs?: () => number;
+  /** Outbound HTTP for the code exchange at the IdP (tests inject a fake token endpoint). */
+  readonly fetchFn?: typeof fetch;
 }
+
+/**
+ * 02 §2.2: a second factor is required at sign-in for anyone holding a
+ * permission flagged is_sensitive — at ANY location, through ANY role,
+ * including an owner role (which holds the whole catalogue). Asked inside the
+ * tenant's transaction, so RLS scopes it; app.effective_permission already
+ * excludes disabled users and grants outside their effective window.
+ */
+async function needsSecondFactor(tx: Queryable, userId: string): Promise<boolean> {
+  const r = await tx.query<{ needs: boolean }>(
+    `select exists (
+       select 1 from app.effective_permission ep
+         join platform.permission p on p.code = ep.permission_code
+        where ep.user_id = $1 and p.is_sensitive
+     ) as needs`,
+    [userId],
+  );
+  return r.rows[0]?.needs === true;
+}
+
+const SECOND_FACTOR_MESSAGE =
+  'your role needs a second sign-in step — add an authenticator app to your sign-in account, then sign in again';
 
 /** Device sessions: 30 days sliding, 90 days absolute — then an online IdP sign-in. */
 export const SESSION_IDLE_S = 30 * 24 * 60 * 60;
@@ -438,7 +462,8 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
     jwks: () => opts.signing.jwks(),
     leaseJwks: () => opts.leaseKeys.jwks(),
 
-    oidcIssuer: () => opts.oidc?.config.issuer ?? null,
+    // The SUBJECT namespace, which is what a new user's subject is recorded under.
+    oidcIssuer: () => (opts.oidc ? opts.oidc.config.subjectIssuer ?? opts.oidc.config.issuer : null),
 
     async authConfig() {
       if (!opts.oidc) return { oidc: null };
@@ -450,6 +475,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
           authorizationEndpoint: d.authorizationEndpoint,
           tokenEndpoint: d.tokenEndpoint,
           scope: opts.oidc.config.scope ?? 'openid',
+          accountUrl: opts.oidc.config.accountUrl ?? null,
         },
       };
     },
@@ -652,9 +678,35 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
       const { tenantId, device } = await resolveProvenDevice(proof);
       await refuseUnlessActive(tenantId, device);
 
-      let subject: { issuer: string; subject: string };
+      // Only an ENROLLED, ACTIVE device gets as far as the IdP: the API is not
+      // an open relay to the token endpoint.
+      let idToken: string;
+      if ('code' in req) {
+        let tokenEndpoint: string;
+        try {
+          tokenEndpoint = (await opts.oidc.verifier.discovery()).tokenEndpoint;
+        } catch {
+          throw new IdentityError(503, 'oidc_unavailable', 'the sign-in provider could not be reached — try again');
+        }
+        try {
+          idToken = await exchangeCode(
+            tokenEndpoint,
+            { code: req.code, codeVerifier: req.codeVerifier, redirectUri: req.redirectUri, clientId: opts.oidc.config.clientId },
+            opts.fetchFn,
+          );
+        } catch (err) {
+          if (err instanceof CodeExchangeFailed && !err.unavailable) {
+            throw new IdentityError(401, 'code_exchange_failed', err.message);
+          }
+          throw new IdentityError(503, 'oidc_unavailable', 'the sign-in provider could not be reached — try again');
+        }
+      } else {
+        idToken = req.idToken;
+      }
+
+      let subject: { issuer: string; subject: string; amr: readonly string[] };
       try {
-        subject = await opts.oidc.verifier.verify(req.idToken, req.nonce, nowS());
+        subject = await opts.oidc.verifier.verify(idToken, req.nonce, nowS());
       } catch (err) {
         throw new IdentityError(401, 'id_token_invalid', err instanceof Error ? err.message : String(err));
       }
@@ -664,6 +716,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
 
       const { secret, hash } = newRefreshSecret();
       const sessionId = uuidv7();
+      const secondFactor = secondFactorProved(subject.amr);
       const user = await opts.runner.withTenant(tenantId, async (tx) => {
         const u = await tx.query<{ id: string; display_name: string; status: string }>(
           `select id, display_name, status from app.user_account
@@ -687,10 +740,26 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
           });
           return null;
         }
+        if (!secondFactor && (await needsSecondFactor(tx, row.id))) {
+          const w = await serverWrite(tx, opts.clock, { tenantId, op: 'auth.sign_in_refused', deviceId: device.id, userId: row.id });
+          await recordIdentityEvent(tx, opts.clock, {
+            tenantId,
+            writeId: w,
+            eventClass: 'denial',
+            actorKind: 'device',
+            actorDeviceId: device.id,
+            actorUserId: row.id,
+            action: 'session.sign_in',
+            subjectTable: 'user_account',
+            subjectId: row.id,
+            reasonCode: 'second_factor_required',
+          });
+          return 'second_factor_required' as const;
+        }
         await tx.query(
-          `insert into app.device_session (tenant_id, id, device_id, user_id, refresh_hash, expires_at)
-           values ($1, $2, $3, $4, $5, transaction_timestamp() + ($6 || ' seconds')::interval)`,
-          [tenantId, sessionId, device.id, row.id, hash, String(Math.min(idleS, maxS))],
+          `insert into app.device_session (tenant_id, id, device_id, user_id, refresh_hash, expires_at, second_factor)
+           values ($1, $2, $3, $4, $5, transaction_timestamp() + ($6 || ' seconds')::interval, $7)`,
+          [tenantId, sessionId, device.id, row.id, hash, String(Math.min(idleS, maxS)), secondFactor],
         );
         await tx.query(
           `update app.device set last_authenticated_at = transaction_timestamp(),
@@ -704,6 +773,11 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
         // One answer for "no such user" and "user disabled": telling a caller
         // which would confirm an account's existence.
         throw new IdentityError(403, 'no_active_user', 'this sign-in is not linked to an active user here');
+      }
+      if (user === 'second_factor_required') {
+        // Only the person who just proved their password at the IdP, on an
+        // enrolled device, gets this answer — it tells them nothing new.
+        throw new IdentityError(403, 'second_factor_required', SECOND_FACTOR_MESSAGE);
       }
       return issueSession(tenantId, device, user, sessionId, secret);
     },
@@ -728,8 +802,9 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
           expired: boolean;
           user_status: string;
           display_name: string;
+          second_factor: boolean;
         }>(
-          `select s.user_id, s.refresh_hash, s.refresh_prev_hash,
+          `select s.user_id, s.refresh_hash, s.refresh_prev_hash, s.second_factor,
                   (s.revoked_at is not null) as revoked,
                   (s.expires_at <= transaction_timestamp()) as expired,
                   ua.status as user_status, ua.display_name
@@ -750,6 +825,30 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
             [sessionId],
           );
           return { kind: 'dead', why: 'user not active' } as const;
+        }
+        if (safeEqual(presented, toBuffer(s.refresh_hash)) && !s.second_factor && (await needsSecondFactor(tx, s.user_id))) {
+          // Signed in with a password alone, and has since been given a
+          // sensitive permission (or 0035 shipped under them). The session
+          // ends; the next sign-in must carry the second factor.
+          await tx.query(
+            `update app.device_session set revoked_at = transaction_timestamp(), revoked_reason = 'second_factor_required',
+                    updated_at = transaction_timestamp() where id = $1`,
+            [sessionId],
+          );
+          const w = await serverWrite(tx, opts.clock, { tenantId, op: 'auth.refresh_refused', deviceId: device.id, userId: s.user_id });
+          await recordIdentityEvent(tx, opts.clock, {
+            tenantId,
+            writeId: w,
+            eventClass: 'denial',
+            actorKind: 'device',
+            actorDeviceId: device.id,
+            actorUserId: s.user_id,
+            action: 'session.refresh',
+            subjectTable: 'device_session',
+            subjectId: sessionId,
+            reasonCode: 'second_factor_required',
+          });
+          return { kind: 'second_factor' } as const;
         }
         if (safeEqual(presented, toBuffer(s.refresh_hash))) {
           await tx.query(
@@ -798,6 +897,10 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
         throw new IdentityError(401, 'refresh_reused', 'this refresh credential was already used — sign in again');
       }
       if (outcome.kind === 'dead') throw new IdentityError(401, 'refresh_invalid', outcome.why);
+      if (outcome.kind === 'second_factor') {
+        livenessCache.clear();
+        throw new IdentityError(401, 'second_factor_required', SECOND_FACTOR_MESSAGE);
+      }
       return issueSession(tenantId, device, outcome.user, sessionId, next.secret);
     },
 

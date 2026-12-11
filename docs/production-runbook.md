@@ -164,6 +164,39 @@ operator plane, then **unset it and redeploy** — the operator plane is off in 
 Activation stays blocked until every tax rate in force is confirmed by a practitioner (`CLAUDE.md`
 §2.8; Q8).
 
+### 1.10 Hosted sign-in — settings, the second factor, a custom domain
+People sign in on the IdP's own hosted page (decision D1 in
+`docs/proposals/onboarding-iam-operator.md`); the PWA navigates there and back and never opens a
+connection to it. The API exchanges the returned code at the token endpoint, so the web CSP's
+`connect-src` lists only the API and the sync service.
+
+**Organisation settings (Zitadel).** Username + password on; self-registration **off**; external
+identity providers off; **Force MFA off**; second factor **TOTP** on, email and SMS codes off;
+maximum password attempts **10**; branding (logo, colours) to match the app.
+
+**The second factor is enforced by the API, not by Zitadel.** 02-security §2.2: anyone holding an
+`is_sensitive` permission must sign in with two factors. The API reads the id_token's `amr` and
+refuses (`403 second_factor_required`) unless it contains `mfa`; a session opened with a password
+alone ends at its next refresh if the person is later given a sensitive permission (migration
+0035). With the shipped roles this is **everyone**, counter staff included — they close the till
+(`cash.session.close`). Decided as written, 11 December 2026; a tenant that wants clerks without
+an authenticator app moves till-close to a supervisor role, which is a data change. Set
+`OIDC_ACCOUNT_URL` so the app links people to where they add an authenticator app. **Another IdP**
+must be configured to send `amr` (Keycloak and Auth0 do not by default), or every holder of a
+sensitive permission is refused.
+
+**Custom sign-in domain (`auth.<product>`).** Zitadel Cloud includes one from the Pro plan
+(US$100/month in December 2026), not on Free. Tokens issued through the new hostname carry a new
+`iss`, while every existing user is recorded under the old one. To move:
+1. Add the domain in Zitadel (Instance → Custom domains) and the DNS record it asks for; wait for it
+   to verify. Open `https://auth.<product>/.well-known/openid-configuration` and copy `issuer`.
+2. Set the API's secrets: `OIDC_ISSUER=<the new issuer>`, `OIDC_SUBJECT_ISSUER=<the OLD issuer,
+   exactly as before>`, and `OIDC_ACCOUNT_URL=https://auth.<product>/ui/console/users/me`.
+   `ZITADEL_API_URL` may stay unset (it follows `OIDC_ISSUER`).
+3. Deploy the API, then sign in on one device: an existing user must get in. Only the new issuer is
+   accepted in a token from then on; `OIDC_SUBJECT_ISSUER` only names where subjects are recorded.
+4. Rollback: restore the two old values. Nothing in the database changed.
+
 ---
 
 ## 2. Secrets
@@ -183,7 +216,8 @@ Multi-line PEM: either import it, or replace newlines with `\n` (the apps restor
 | `ERP_PUBLIC_URL` | api | the API's public base URL (DPoP `htu`); required behind Fly's proxy | — |
 | `ERP_SIGNING_JWKS` | api | PRIVATE ES256 JWKS for access and sync tokens: `node infra/scripts/gen-identity-keys.mjs signing-YYYY-MM`. First key signs, all verify; public halves served at `/.well-known/jwks.json` | new key first, old key kept until its tokens expire (15 min) |
 | `ERP_LEASE_JWKS` | api | PRIVATE ES256 JWKS for the offline lease — a **separate** ring (refused if it shares a kid) | annually, two-key overlap (02 §2.7) |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | api | the managed OIDC provider (ADR-0003 A4): public client, PKCE, redirect `https://<pwa>/auth/callback`, CORS allowed on its token endpoint | with the provider |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | api | the managed OIDC provider (ADR-0003 A4): public client, PKCE, redirect `https://<pwa>/auth/callback`. The API exchanges the code server-side, so the provider needs no CORS for the PWA | with the provider |
+| `OIDC_ACCOUNT_URL`, `OIDC_SUBJECT_ISSUER` | api | optional: where a person adds an authenticator app; and, only after a move to a custom sign-in domain, the OLD issuer existing users are recorded under (§1.10) | — |
 | `IDP_PROVIDER`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` (or `ZITADEL_SERVICE_KEY_JSON`), `PRODUCT_NAME` | api | the IdP **admin** client (`identity/idp/`): finds or creates a person's sign-in identity when an administrator adds them. The service user holds **ORG_USER_MANAGER on one organisation only** — never `IAM_LOGIN_CLIENT`. In Zitadel, **self-registration must be off** on that organisation: the email-linking rule in `docs/proposals/onboarding-iam-operator.md` D4 assumes every identity was created by the platform | 90 days |
 | `ALERT_WEBHOOK_URL` | api | alert sink | as the provider requires |
 | `JOBS_HEARTBEAT_URL` | api | dead-man's switch | — |

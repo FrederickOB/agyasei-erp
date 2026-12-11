@@ -36,6 +36,12 @@ function messageOf(err: unknown): string {
         return 'Too many attempts from this device. Wait an hour, or ask for help.';
       case 'no_active_user':
         return 'That sign-in is not linked to anyone at this business. Ask your manager.';
+      case 'second_factor_required':
+        return 'Your role needs a second step at sign-in. Add an authenticator app to your sign-in account, then sign in again.';
+      case 'code_exchange_failed':
+        return 'That sign-in could not be completed. Start again.';
+      case 'oidc_unavailable':
+        return 'The sign-in service could not be reached. Check the connection and try again.';
       case 'device_revoked':
         return 'This device has been withdrawn from service.';
       default:
@@ -359,7 +365,7 @@ export function AuthGate({
 }): ReactNode {
   const [phase, setPhase] = useState<AuthPhase | null>(null);
   const [gate, setGate] = useState<LeaseGate>(ALLOW_ALL);
-  const [callbackError, setCallbackError] = useState<string | null>(null);
+  const [callbackError, setCallbackError] = useState<{ message: string; accountUrl: string | null } | null>(null);
 
   const reload = useCallback(() => {
     void auth.phase().then(setPhase);
@@ -371,7 +377,9 @@ export function AuthGate({
     if (window.location.pathname === CALLBACK_PATH) {
       const here = window.location.href;
       window.history.replaceState(null, '', '/');
-      auth.completeSignIn(here).catch((err: unknown) => setCallbackError(messageOf(err)));
+      auth.completeSignIn(here).catch((err: unknown) =>
+        setCallbackError({ message: messageOf(err), accountUrl: err instanceof AuthError ? err.accountUrl : null }),
+      );
     }
     reload();
     const off = auth.onChange(reload);
@@ -397,7 +405,15 @@ export function AuthGate({
           {callbackError !== null ? (
             <p className="device-gate-error" role="alert">
               <Icon name="alert" size={20} />
-              {callbackError}
+              {callbackError.message}
+              {callbackError.accountUrl !== null ? (
+                <>
+                  {' '}
+                  <a href={callbackError.accountUrl} target="_blank" rel="noopener noreferrer">
+                    Set up an authenticator app
+                  </a>
+                </>
+              ) : null}
             </p>
           ) : null}
           <LockScreen auth={auth} phase={phase} />

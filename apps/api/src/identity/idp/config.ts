@@ -4,6 +4,8 @@
  *   IDP_PROVIDER               zitadel | fake | (unset: no admin client — users
  *                              are linked by pasting a subject, as before)
  *   ZITADEL_API_URL            optional; defaults to OIDC_ISSUER
+ *   OIDC_SUBJECT_ISSUER        optional; the namespace subjects are recorded
+ *                              under (see identity/config.ts)
  *   ZITADEL_ORG_ID             organisation people are created in (required)
  *   ZITADEL_SERVICE_PAT        personal access token of the service user, OR
  *   ZITADEL_SERVICE_KEY_JSON   its key file (JSON: keyId, key, userId)
@@ -29,7 +31,7 @@ export function idpFromEnv(env: Env, opts: { fetchFn?: typeof fetch } = {}): Idp
 
   if (provider === 'fake') {
     if (prod) throw new Error('IDP_PROVIDER=fake is refused when NODE_ENV=production');
-    return createFakeIdp(env['OIDC_ISSUER'] ?? 'https://idp.fake.test');
+    return createFakeIdp(env['OIDC_SUBJECT_ISSUER'] ?? env['OIDC_ISSUER'] ?? 'https://idp.fake.test');
   }
   if (provider !== 'zitadel') throw new Error('IDP_PROVIDER must be "zitadel" or "fake"');
 
@@ -61,6 +63,7 @@ export function idpFromEnv(env: Env, opts: { fetchFn?: typeof fetch } = {}): Idp
 
   return createZitadelIdp({
     issuer,
+    subjectIssuer: env['OIDC_SUBJECT_ISSUER']?.trim() || undefined,
     apiUrl: env['ZITADEL_API_URL'],
     orgId,
     credential,

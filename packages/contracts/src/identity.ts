@@ -73,24 +73,52 @@ export const authConfigResponse = z.object({
       issuer: z.string(),
       clientId: z.string(),
       authorizationEndpoint: z.string(),
+      /** Kept for PWA bundles that still exchange the code themselves; current ones do not. */
       tokenEndpoint: z.string(),
       scope: z.string(),
+      /**
+       * Where a person manages their own sign-in at the IdP — to add an
+       * authenticator app when their role needs a second factor. Absent when
+       * the server has none configured.
+       */
+      accountUrl: z.string().nullable().optional(),
     })
     .nullable(),
 });
 export type AuthConfigResponse = z.infer<typeof authConfigResponse>;
 
+/** The `${deviceJkt}.${random}` nonce the PWA sent the IdP. */
+const zSignInNonce = z.string().min(60).max(200);
+
 /**
  * POST /auth/session. `nonce` is what the PWA sent the IdP; it MUST be
  * `${deviceJkt}.${random}` — the server checks the prefix against the PROVEN
  * key, which binds the id_token to this device.
+ *
+ * Two shapes:
+ * - `{ code, codeVerifier, redirectUri, nonce }` — CURRENT. The API exchanges
+ *   the code at the IdP itself, so the browser never connects to the IdP
+ *   (its CSP `connect-src` lists only our API and the sync service).
+ * - `{ idToken, nonce }` — the older shape, still accepted so a PWA bundle
+ *   cached on a tablet keeps working until it updates.
  */
-export const sessionRequest = z
-  .object({
-    idToken: z.string().min(16).max(16_384),
-    nonce: z.string().min(60).max(200),
-  })
-  .strict();
+export const sessionRequest = z.union([
+  z
+    .object({
+      code: z.string().min(1).max(4096),
+      // RFC 7636 §4.1: 43–128 characters of the unreserved set.
+      codeVerifier: z.string().regex(/^[A-Za-z0-9\-._~]{43,128}$/),
+      redirectUri: z.string().url().max(2048),
+      nonce: zSignInNonce,
+    })
+    .strict(),
+  z
+    .object({
+      idToken: z.string().min(16).max(16_384),
+      nonce: zSignInNonce,
+    })
+    .strict(),
+]);
 export type SessionRequest = z.infer<typeof sessionRequest>;
 
 /** POST /auth/refresh — device-key-bound: DPoP from the enrolled key required. */

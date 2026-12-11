@@ -15,6 +15,14 @@
 > - **D3 → Placeholder.** One `PRODUCT_NAME` constant until a name is chosen.
 > - **D4** rules are accepted as written.
 > - **Build order:** PR A first.
+> - **D5 → Second factor enforced as written** (founder, 11 December 2026, during PR B). 02-security
+>   §2.2 requires a second factor for anyone holding an `is_sensitive` permission. The counter-staff
+>   template holds `cash.session.close`, which is sensitive, so **counter staff need an
+>   authenticator app too**. No architecture change. A tenant that wants clerks without one moves
+>   till-close to a supervisor role, which is a data change.
+> - **Custom sign-in domain:** Zitadel Cloud includes one only from Pro (US$100/month, December
+>   2026), and the POC runs at zero hosting cost. So the hosted page stays on the instance hostname,
+>   branded. PR B makes a later move a configuration change (`OIDC_SUBJECT_ISSUER`).
 **Amends, if accepted:** `ADR-0003` A4 (provider-generic sign-in), `02-security` §2.2 (who sees the
 primary credential) and §2.8 (operator access). Those amendments are written only after sign-off.
 
@@ -298,7 +306,9 @@ human-typed code (the invite stands in for the code and is consumed in the same 
 ### 3.3 Operator sign-in and router (`/operator/trpc`, a separate audience)
 
 - **Sign-in:** the same OIDC flow (hosted or in-app, D1), then four checks: `(iss, sub)` must be in
-  `OPERATOR_SUBJECTS`; the `id_token`'s `amr` must include `mfa` or `otp`; the issuer must be exactly
+  `OPERATOR_SUBJECTS`; the `id_token`'s `amr` must include `mfa` (`secondFactorProved`, as for
+  tenant users since PR B — Zitadel adds `mfa` whenever two factors were checked; `otp` alone is
+  not enough); the issuer must be exactly
   `OIDC_ISSUER`; and the browser key must sign a DPoP proof. The token issued is `aud: erp-operator`,
   lasts 30 minutes, has **no `tid`** and is bound to the browser key. The tenant verifier already
   requires exactly `aud = erp-api` (`tokens.ts`), so an operator token is refused on every tenant
@@ -387,11 +397,11 @@ sites) and the POC and production runbooks.
 | PR | Contents | Tests required by §2.7 |
 |---|---|---|
 | **A** | IdP adapter with Zitadel and fake implementations; `admin.users.create`/`setStatus` lifecycle; `0034` (contact fields, `subject_held_elsewhere`) — **built** | Two-tenant isolation tests on the users list and email; D4 rules 1–2; a test that the same Zitadel user in two tenants never shows up in either tenant's reads |
-| **B** | In-app sign-in, forgotten password and TOTP routes and screens (if D1 = A) behind `AUTH_UI` | No-logging test across every route; rate-limit tests; DPoP and nonce binding unchanged |
-| **C** | 0034 invites; `/invite` and `/onboard`; operator sign-in; `tenants.provision` with checkpoints | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token |
+| **B** | With D1 = B, the in-app routes are not built. Instead: **second factor** — the API reads `amr` and refuses a holder of an `is_sensitive` permission without `mfa`; `0035` adds `device_session.second_factor` so a later grant ends a password-only session at refresh. **Code exchange on the API** — `POST /auth/session` takes `{code, codeVerifier, redirectUri, nonce}`, and the old `{idToken, nonce}` is still accepted for cached bundles; the IdP origin leaves the web CSP. **Custom domain** — `OIDC_SUBJECT_ISSUER`. Also `OIDC_ACCOUNT_URL`, dev IdP `amr`, and runbooks — **built** | Two-tenant test that the second-factor rule is decided per tenant; refusal, audit and refresh revocation, each with a positive control; the code exchange never reaches the IdP for an unenrolled key or an unbound nonce, and never echoes the IdP's body; the conformance test shows the page never connects to the IdP; issuer pinning after a domain move |
+| **C** | the invites migration (numbered at merge); `/invite` and `/onboard`; operator sign-in; `tenants.provision` with checkpoints | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token |
 | **D** | Generic template; locations API and screen; setup checklist; QR codes; price-list auto-select | Isolation on `locations.list` and `setup.checklist`; sync-scope test that a new location reaches the right devices only |
 | **E** | `apps/operator` | Playwright: provision → copy link → onboard → activate, end to end against the fake IdP |
-| **F** | 0037; `/public/demo-requests`; `apps/marketing` | Honeypot and rate-limit tests; Playwright submits the form → the lead appears in the operator queue |
+| **F** | the `demo_request` migration (numbered at merge); `/public/demo-requests`; `apps/marketing` | Honeypot and rate-limit tests; Playwright submits the form → the lead appears in the operator queue |
 
 Every PR runs `pnpm lint:money`, `pnpm lint:payroll`, `pnpm typecheck`, `pnpm build` and the
 affected Vitest suites. No money or payroll code is touched. The generic template ships **no chart

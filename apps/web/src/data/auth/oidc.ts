@@ -8,8 +8,11 @@
  * the key that signs the DPoP proof on /auth/session, which binds the id_token
  * to THIS device. An id_token lifted from one tablet signs nobody in on another.
  *
- * Nothing from the id_token is trusted HERE — it is forwarded to our API,
- * which verifies it against the IdP's keys. The PWA reads no claim from it.
+ * The browser NAVIGATES to the IdP's hosted sign-in page and back; it never
+ * opens a connection to the IdP. The code that comes back is handed, with its
+ * PKCE verifier, to our API, which exchanges it at the token endpoint and
+ * verifies the id_token. So the page's CSP `connect-src` lists only our API
+ * and the sync service, and no IdP token ever sits in this page's memory.
  */
 import { authConfigResponse, type AuthConfigResponse } from '@erp/contracts';
 import { randomB64url, sha256B64url } from './webcrypto';
@@ -19,9 +22,9 @@ export interface PendingSignIn {
   readonly nonce: string;
   readonly verifier: string;
   readonly redirectUri: string;
-  readonly tokenEndpoint: string;
-  readonly clientId: string;
   readonly createdAtMs: number;
+  /** Where the person adds an authenticator app, if the server named one. */
+  readonly accountUrl?: string | null;
 }
 
 export type OidcConfig = NonNullable<AuthConfigResponse['oidc']>;
@@ -64,9 +67,8 @@ export async function prepareSignIn(
       nonce,
       verifier,
       redirectUri,
-      tokenEndpoint: config.tokenEndpoint,
-      clientId: config.clientId,
       createdAtMs: nowMs,
+      accountUrl: config.accountUrl ?? null,
     },
   };
 }
@@ -74,13 +76,12 @@ export async function prepareSignIn(
 /** A pending sign-in older than this is refused: the IdP round trip is minutes, not hours. */
 export const PENDING_SIGN_IN_TTL_MS = 10 * 60 * 1000;
 
-/** Exchange the code at the IdP's token endpoint. Returns the id_token. */
-export async function exchangeCode(
-  callbackUrl: string,
-  pending: PendingSignIn,
-  fetchFn: typeof fetch = fetch,
-  nowMs: number = Date.now(),
-): Promise<string> {
+/**
+ * Read the IdP's redirect back to us: refuse an error, a callback this tab did
+ * not start (CSRF, a stale tab) or one that took too long, and return the
+ * authorization code. The API exchanges it — not this page.
+ */
+export function readCallback(callbackUrl: string, pending: PendingSignIn, nowMs: number = Date.now()): string {
   const cb = new URL(callbackUrl);
   const error = cb.searchParams.get('error');
   if (error) throw new Error(`the sign-in provider refused: ${error}`);
@@ -91,20 +92,5 @@ export async function exchangeCode(
   if (nowMs - pending.createdAtMs > PENDING_SIGN_IN_TTL_MS) throw new Error('the sign-in took too long — start again');
   const code = cb.searchParams.get('code');
   if (!code) throw new Error('the sign-in provider returned no code');
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code,
-    redirect_uri: pending.redirectUri,
-    client_id: pending.clientId,
-    code_verifier: pending.verifier,
-  });
-  const res = await fetchFn(pending.tokenEndpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-  if (!res.ok) throw new Error(`the sign-in provider would not issue a token (${res.status})`);
-  const json = (await res.json()) as { id_token?: unknown };
-  if (typeof json.id_token !== 'string') throw new Error('the sign-in provider returned no id_token');
-  return json.id_token;
+  return code;
 }

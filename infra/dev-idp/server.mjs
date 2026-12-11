@@ -16,7 +16,12 @@
  *   GET  /authorize                  response_type=code, PKCE S256 REQUIRED,
  *                                    nonce REQUIRED, redirect_uri allow-listed
  *   POST /token                      grant_type=authorization_code + code_verifier
- *                                    → id_token (ES256, aud = client_id, nonce)
+ *                                    → id_token (ES256, aud = client_id, nonce, amr)
+ *
+ * `amr` is what Zitadel sends after a password + authenticator-app sign-in
+ * (["pwd","otp","mfa"]), because the API refuses anyone holding a sensitive
+ * permission who did not do a second step (02-security §2.2). Each user also
+ * has a "password only" link (["pwd"]) to show that refusal.
  *
  * The users are the bootstrap's dev principals (`dev-<roleRef>` subjects,
  * linked by infra/scripts/bootstrap.ts in BOTH dev tenants — the tenant comes
@@ -114,6 +119,7 @@ const server = createServer(async (req, res) => {
         const code = randomBytes(24).toString('base64url');
         codes.set(code, {
           sub,
+          amr: p.get('factors') === 'pwd' ? ['pwd'] : ['pwd', 'otp', 'mfa'],
           nonce: p.get('nonce'),
           challenge: p.get('code_challenge'),
           redirectUri: p.get('redirect_uri'),
@@ -129,14 +135,19 @@ const server = createServer(async (req, res) => {
       const list = USERS.map((u) => {
         const next = new URL(url);
         next.searchParams.set('login_as', u.sub);
-        return `<li><a href="${escape(next.toString())}">${escape(u.name)}</a> <code>${escape(u.sub)}</code></li>`;
+        const pwdOnly = new URL(next);
+        pwdOnly.searchParams.set('factors', 'pwd');
+        return `<li><a href="${escape(next.toString())}">${escape(u.name)}</a> <code>${escape(u.sub)}</code>
+          · <a class="weak" href="${escape(pwdOnly.toString())}">password only</a></li>`;
       }).join('');
       return send(
         res,
         200,
         `<!doctype html><meta name="viewport" content="width=device-width"><title>Dev sign-in</title>
-         <style>body{font:16px system-ui;margin:2rem;max-width:32rem}li{margin:.75rem 0}a{font-weight:600}</style>
-         <h1>Development sign-in</h1><p>DEV ONLY — no password. Choose who you are:</p><ul>${list}</ul>`,
+         <style>body{font:16px system-ui;margin:2rem;max-width:36rem}li{margin:.75rem 0}a{font-weight:600}a.weak{font-weight:400;font-size:.9em}</style>
+         <h1>Development sign-in</h1><p>DEV ONLY — no password. Choose who you are. The main link signs in as if
+         with password + authenticator app; "password only" skips the second step, which the API refuses for
+         anyone holding a sensitive permission.</p><ul>${list}</ul>`,
       );
     }
 
@@ -158,7 +169,7 @@ const server = createServer(async (req, res) => {
       }
       const user = USERS.find((u) => u.sub === entry.sub);
       const now = Math.floor(Date.now() / 1000);
-      const idToken = await new SignJWT({ nonce: entry.nonce, name: user?.name })
+      const idToken = await new SignJWT({ nonce: entry.nonce, name: user?.name, amr: entry.amr })
         .setProtectedHeader({ alg: 'ES256', kid: KID, typ: 'JWT' })
         .setIssuer(ISSUER)
         .setAudience(entry.clientId)

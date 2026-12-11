@@ -1600,6 +1600,8 @@ export const deviceSession = appSchema.table('device_session', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   revokedReason: text('revoked_reason'),
+  /** The sign-in that opened this session verified two factors (amr "mfa"). 0035. */
+  secondFactor: boolean('second_factor').notNull(),
 });
 registerAppTable('device_session', deviceSession);
 

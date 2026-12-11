@@ -128,11 +128,12 @@ services:
         name: Permissions-Policy
         value: bluetooth=(self), usb=(self), serial=(self), camera=(), microphone=(), geolocation=(), payment=()
       # REPORT-ONLY, as in production. Wildcard origins so the hostnames need
-      # no edit here; the IdP is listed because the PWA posts to its token
-      # endpoint (PKCE).
+      # no edit here. The IdP is NOT listed: the browser only navigates to its
+      # hosted sign-in page, and the API exchanges the code (PR B). Our API
+      # and the sync service are the only origins the page connects to.
       - path: /*
         name: Content-Security-Policy-Report-Only
-        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://*.onrender.com https://*.fly.dev https://*.powersync.journeyapps.com wss://*.powersync.journeyapps.com https://*.zitadel.cloud; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://*.onrender.com https://*.fly.dev https://*.powersync.journeyapps.com wss://*.powersync.journeyapps.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
       # Cache rules ARE the offline story (default.conf.template): the service
       # worker and shell always revalidate, hashed assets are immutable, and the
       # version gate is never cached.
