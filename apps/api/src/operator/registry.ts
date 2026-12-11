@@ -41,11 +41,13 @@ export async function recordOperatorAct(
   action: string,
   tenantId: string | null,
   detail: Record<string, JsonValue> = {},
+  /** The lead the act is about (0039), when there is one. */
+  leadId: string | null = null,
 ): Promise<void> {
   await tx.query(
-    `insert into platform.operator_audit (id, operator_issuer, operator_subject, action, subject_tenant_id, detail)
-     values ($1, $2, $3, $4, $5, $6::jsonb)`,
-    [uuidv7(), actor.issuer, actor.subject, action, tenantId, JSON.stringify(detail)],
+    `insert into platform.operator_audit (id, operator_issuer, operator_subject, action, subject_tenant_id, subject_lead_id, detail)
+     values ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [uuidv7(), actor.issuer, actor.subject, action, tenantId, leadId, JSON.stringify(detail)],
   );
 }
 

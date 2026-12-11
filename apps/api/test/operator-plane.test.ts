@@ -32,6 +32,8 @@ const OP_CLIENT = 'erp-operator-console';
 const OP_WEB = 'https://ops.example.test';
 const REDIRECT = `${OP_WEB}/callback`;
 const PWA = 'https://app.example.test';
+const MARKETING = 'https://www.example.test';
+const LEADS = { marketingOrigin: MARKETING, ipPepper: 'test-pepper-0123456789-0123456789-abcdef' };
 
 const OPERATOR = 'operator-ama';
 const NOT_OPERATOR = 'someone-else';
@@ -99,7 +101,11 @@ let idp: FakeIdp;
 
 beforeAll(async () => {
   idp = createFakeIdp(IDP_ISSUER);
-  rig = await createIdentityRig({ idp }, {}, { operator: (parts) => planeFor(parts, idp, parts.h.deps.admin!), corsOrigins: [PWA] });
+  rig = await createIdentityRig({ idp }, {}, {
+    operator: (parts) => planeFor(parts, idp, parts.h.deps.admin!),
+    corsOrigins: [PWA],
+    publicLeads: LEADS,
+  });
   rigRef = rig;
 });
 afterAll(async () => {
@@ -194,6 +200,32 @@ async function enrolByLink(link: string, device?: TestDevice) {
     payload: { token: tokenOf(link), publicJwk: d.publicJwk, idempotencyKey: uuidv7() },
   });
   return { status: res.statusCode, body: res.json() as Record<string, unknown>, device: d };
+}
+
+/** A demo request through the public endpoint, as the marketing site sends it. */
+async function submitLead(on: IdentityRig, over: Record<string, unknown> = {}) {
+  const tag = uuidv7().slice(-10);
+  const payload = {
+    name: 'Yaw Darko',
+    company: `Darko Cement ${tag}`,
+    email: `yaw.${tag}@example.com`,
+    phone: '+233200000000',
+    country: 'GH',
+    outletsBand: '6-20',
+    message: 'Six depots.',
+    website: '',
+    elapsedMs: 8000,
+    ...over,
+  };
+  const res = await on.app.inject({
+    method: 'POST',
+    url: '/public/demo-requests',
+    remoteAddress: ip(),
+    headers: { 'content-type': 'application/json', origin: MARKETING },
+    payload: JSON.stringify(payload),
+  });
+  expect(res.statusCode).toBe(202);
+  return payload;
 }
 
 // ===========================================================================
@@ -540,6 +572,107 @@ describe('lifecycle', () => {
 
 // ===========================================================================
 
+describe('leads', () => {
+  type LeadOut = { leadId: string; company: string; status: string; convertedTenantId: string | null };
+  const find = async (s: OpSession, company: string) => {
+    const r = await op(s, 'query', 'leads.list', { q: company });
+    expect(r.status).toBe(200);
+    return (r.data as unknown as { rows: LeadOut[] }).rows;
+  };
+
+  it('a demo request from the marketing site appears in the operator queue as new', async () => {
+    const s = await operatorSession();
+    const sent = await submitLead(rig);
+    const rows = await find(s, sent.company);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ company: sent.company, status: 'new', convertedTenantId: null });
+    const all = await op(s, 'query', 'leads.list');
+    expect((all.data as unknown as { counts: Record<string, number> }).counts['new']).toBeGreaterThanOrEqual(1);
+    const byStatus = await op(s, 'query', 'leads.list', { status: 'rejected', q: sent.company });
+    expect((byStatus.data as unknown as { rows: LeadOut[] }).rows).toEqual([]);
+  });
+
+  it('setStatus moves a lead through the funnel and is audited; it cannot convert', async () => {
+    const s = await operatorSession();
+    const sent = await submitLead(rig);
+    const [lead] = await find(s, sent.company);
+    const moved = await op(s, 'mutation', 'leads.setStatus', { leadId: lead!.leadId, status: 'contacted' });
+    expect(moved.status).toBe(200);
+    expect(moved.data).toMatchObject({ status: 'contacted' });
+    const detail = await op(s, 'query', 'leads.get', { leadId: lead!.leadId });
+    expect((detail.data as unknown as { audit: { action: string; detail: unknown }[] }).audit).toEqual([
+      expect.objectContaining({ action: 'lead.set_status', detail: { from: 'new', to: 'contacted' } }),
+    ]);
+    const convert = await op(s, 'mutation', 'leads.setStatus', { leadId: lead!.leadId, status: 'converted' });
+    expect(convert.status).toBe(400);
+  });
+
+  it('convert prefills the New business form; provision({ leadId }) converts the lead to that tenant', async () => {
+    const s = await operatorSession();
+    const sent = await submitLead(rig);
+    const [lead] = await find(s, sent.company);
+    const pre = await op(s, 'query', 'leads.convert', { leadId: lead!.leadId });
+    expect(pre.data).toEqual({
+      leadId: lead!.leadId,
+      legalName: sent.company,
+      jurisdictionCode: 'GH', // a provisioned pack with that code — data, not a branch
+      owner: { displayName: 'Yaw Darko', email: sent.email, phone: '+233200000000' },
+    });
+
+    const input = provisionInput({ leadId: lead!.leadId, legalName: sent.company, owner: { displayName: 'Yaw Darko', email: sent.email } });
+    const made = await op(s, 'mutation', 'tenants.provision', input);
+    expect(made.status).toBe(200);
+    const tenantId = made.data['tenantId'] as string;
+    const after = await op(s, 'query', 'leads.get', { leadId: lead!.leadId });
+    const got = after.data as unknown as { lead: LeadOut; audit: { action: string }[] };
+    expect(got.lead).toMatchObject({ status: 'converted', convertedTenantId: tenantId });
+    expect(got.audit.map((a) => a.action)).toContain('lead.convert');
+
+    // A resumed provision with the same key is fine; the lead stays linked once.
+    const again = await op(s, 'mutation', 'tenants.provision', input);
+    expect(again.status).toBe(200);
+    const audits = await rig.h.db.asAdmin((tx) =>
+      tx.query(`select 1 from platform.operator_audit where subject_lead_id = $1 and action = 'lead.convert'`, [lead!.leadId]),
+    );
+    expect(audits.rows).toHaveLength(1);
+
+    // A converted lead is final, and cannot become a second business.
+    expect((await op(s, 'mutation', 'leads.setStatus', { leadId: lead!.leadId, status: 'new' })).code).toBe('PRECONDITION_FAILED');
+    expect((await op(s, 'query', 'leads.convert', { leadId: lead!.leadId })).code).toBe('PRECONDITION_FAILED');
+    const second = await op(s, 'mutation', 'tenants.provision', provisionInput({ leadId: lead!.leadId }));
+    expect(second.code).toBe('PRECONDITION_FAILED');
+  });
+
+  it('an unknown lead is NOT_FOUND, and provisioning from it creates nothing', async () => {
+    const s = await operatorSession();
+    const missing = uuidv7();
+    expect((await op(s, 'query', 'leads.get', { leadId: missing })).code).toBe('NOT_FOUND');
+    const input = provisionInput({ leadId: missing });
+    expect((await op(s, 'mutation', 'tenants.provision', input)).code).toBe('NOT_FOUND');
+    const found = await op(s, 'query', 'tenants.list', { q: input.slug });
+    expect(found.data).toEqual([]);
+  });
+
+  it('a TENANT token cannot reach the lead queue (403), nor any tenant route name a lead', async () => {
+    const tenantId = await rig.h.provisionTenant(`leads-${uuidv7().slice(-8)}`);
+    await rig.h.applyTemplate(tenantId);
+    const code = await rig.issueCode(tenantId, null);
+    const device = await newDevice();
+    await rig.enrol(device, code);
+    const sub = `owner-${uuidv7()}`;
+    await rig.linkedUser(tenantId, sub, 'head_of_operations', await rig.h.rootLocation(tenantId));
+    const t = await rig.signedIn(device, sub);
+    for (const path of ['leads.list', 'leads.get']) {
+      const r = await op({ device, token: t.accessToken }, 'query', path, path === 'leads.get' ? { leadId: uuidv7() } : undefined);
+      expect(r.status).toBe(403);
+    }
+    const tenantSide = await rig.trpcQuery(device, t, 'leads.list');
+    expect(tenantSide.status).toBe(404);
+  });
+});
+
+// ===========================================================================
+
 describe('as the real erp_operator (NOBYPASSRLS, converged grants)', () => {
   let opRig: IdentityRig;
 
@@ -555,6 +688,7 @@ describe('as the real erp_operator (NOBYPASSRLS, converged grants)', () => {
         };
         return planeFor(parts, idp, admin);
       },
+      publicLeads: LEADS,
     });
     await opRig.h.db.exec(`create role erp_operator nosuperuser nobypassrls nologin`);
     await opRig.h.db.exec(grantsSql());
@@ -620,6 +754,16 @@ describe('as the real erp_operator (NOBYPASSRLS, converged grants)', () => {
       expect(await call('mutation', 'tenants.suspend', { tenantId, reason: 'drill' })).toMatchObject({ status: 'suspended' });
       expect(await call('mutation', 'tenants.reactivate', { tenantId })).toMatchObject({ status: 'provisioning' });
       expect(await call('query', 'catalog.jurisdictions')).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'GH' })]));
+
+      // Leads under the same grants: read, move status, convert by provisioning.
+      const sent = await submitLead(opRig);
+      const listed = (await call('query', 'leads.list', { q: sent.company })) as unknown as { rows: { leadId: string }[] };
+      const leadId = listed.rows[0]!.leadId;
+      expect(await call('mutation', 'leads.setStatus', { leadId, status: 'qualified' })).toMatchObject({ status: 'qualified' });
+      expect(await call('query', 'leads.convert', { leadId })).toMatchObject({ jurisdictionCode: 'GH' });
+      const fromLead = await call('mutation', 'tenants.provision', provisionInput({ leadId }));
+      const got = (await call('query', 'leads.get', { leadId })) as unknown as { lead: { status: string; convertedTenantId: string } };
+      expect(got.lead).toMatchObject({ status: 'converted', convertedTenantId: fromLead['tenantId'] });
     } finally {
       rigRef = prev;
     }

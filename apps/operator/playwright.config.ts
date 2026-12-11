@@ -1,11 +1,13 @@
 /**
  * The operator console end to end: provision → copy link → onboard → activate.
  *
- * Three servers, all local, no Docker:
+ * Four servers, all local, no Docker:
  *   - the dev IdP (infra/dev-idp) — a real authorization-code + PKCE round trip
  *   - the REAL API over PGlite (apps/api/test/support/operator-e2e-stack.ts),
  *     with the fake IdP admin and a control port that confirms tax rates
  *   - this console, built for that API and served by `vite preview`
+ *   - the marketing site (apps/marketing), built for that API and served by
+ *     `vite preview` — its demo form feeds the console's lead queue
  *
  *   pnpm --filter @erp/operator e2e
  */
@@ -15,6 +17,7 @@ const CI = Boolean(process.env['CI']);
 const CONSOLE = 5184;
 const API = 3911;
 const IDP = 9411;
+const MARKETING = 5185;
 
 export default defineConfig({
   testDir: './e2e',
@@ -57,6 +60,7 @@ export default defineConfig({
         E2E_CONTROL_PORT: String(API + 1),
         E2E_IDP_ISSUER: `http://127.0.0.1:${IDP}`,
         E2E_CONSOLE_ORIGIN: `http://127.0.0.1:${CONSOLE}`,
+        E2E_MARKETING_ORIGIN: `http://127.0.0.1:${MARKETING}`,
       },
       reuseExistingServer: false,
       timeout: 120_000,
@@ -65,6 +69,13 @@ export default defineConfig({
       command: `pnpm exec vite build --outDir dist-e2e --emptyOutDir && pnpm exec vite preview --outDir dist-e2e --host 127.0.0.1 --port ${CONSOLE} --strictPort`,
       url: `http://127.0.0.1:${CONSOLE}/`,
       env: { VITE_API_URL: `http://127.0.0.1:${API}` },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      command: `pnpm --filter @erp/marketing exec vite build && pnpm --filter @erp/marketing exec vite preview --host 127.0.0.1 --port ${MARKETING} --strictPort`,
+      url: `http://127.0.0.1:${MARKETING}/`,
+      env: { VITE_API_URL: `http://127.0.0.1:${API}`, MARKETING_OUT_DIR: 'dist-e2e' },
       reuseExistingServer: false,
       timeout: 120_000,
     },

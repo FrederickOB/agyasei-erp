@@ -277,7 +277,7 @@ export function TenantDetail({ tenantId }: { tenantId: string }) {
   );
 }
 
-function Fact({ k, v }: { k: string; v: string }) {
+export function Fact({ k, v }: { k: string; v: string }) {
   return (
     <>
       <dt>{k}</dt>

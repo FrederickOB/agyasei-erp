@@ -19,11 +19,14 @@
  *                   with the tenant GUC set — so RLS applies, always.
  *   erp_api         the API. Member of app_user (SET, NOINHERIT); reads
  *                   `erp_meta.schema_migrations` for /readyz. No platform
- *                   writes at all.
+ *                   writes, except a demo request through
+ *                   platform.submit_demo_request() (0039, as app_user).
  *   erp_operator    the API's operator plane (tenant lifecycle). Writes
  *                   `platform.tenant` / `platform.tenant_database` (one row
  *                   at a time, under the tenant GUC — it is NOBYPASSRLS) and
  *                   appends `platform.operator_audit`.
+ *                   Reads leads (platform.demo_request) and may update only
+ *                   their status columns (0039).
  *                   Configured only when an operator needs it.
  *   erp_jobs        the scheduled-job runner. Member of app_user; writes its
  *                   own bookkeeping (`platform.job_run`, `platform.ops_alert`).
@@ -156,6 +159,13 @@ begin
       grant select, insert on platform.operator_audit to erp_operator;
       grant execute on function platform.tenant_ops_summary() to erp_operator;
     end if;
+    -- 0039: leads. Read them, and move ONLY their status (and the tenant a
+    -- lead became). Never insert or delete: leads arrive through
+    -- platform.submit_demo_request() and leave through the purge.
+    if to_regclass('platform.demo_request') is not null then
+      grant select on platform.demo_request to erp_operator;
+      grant update (status, status_changed_at, converted_tenant_id) on platform.demo_request to erp_operator;
+    end if;
   end if;
 
   if exists (select 1 from pg_roles where rolname = 'erp_jobs') then
@@ -165,6 +175,10 @@ begin
     if has_job_run then
       grant select, insert, update on platform.job_run, platform.ops_alert to erp_jobs;
       grant select on platform.restore_drill to erp_jobs;
+    end if;
+    -- 0039: the daily lead purge (leads.purge_expired), through its function only.
+    if to_regprocedure('platform.purge_demo_requests()') is not null then
+      grant execute on function platform.purge_demo_requests() to erp_jobs;
     end if;
     if to_regclass('erp_meta.schema_migrations') is not null then
       grant usage on schema erp_meta to erp_jobs;

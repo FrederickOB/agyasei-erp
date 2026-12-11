@@ -136,6 +136,9 @@ const PLATFORM_TABLES: Record<
   restore_drill: { class: 'operator-only' },
   // Every operator-plane act (0036); the tenant it is about is subject_tenant_id.
   operator_audit: { class: 'operator-only' },
+  // Demo requests (0039): no tenant owns a lead. Reached by app_user only
+  // through platform.submit_demo_request(), never by a grant on the table.
+  demo_request: { class: 'operator-only' },
 };
 
 const WRITE_PRIVILEGES = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] as const;

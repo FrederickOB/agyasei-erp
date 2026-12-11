@@ -275,6 +275,24 @@ It does nothing until the API's operator plane is on (§8a step 1). `poc-api.tom
 origin plus `/callback`, and it is the only origin the API lets call `/operator/*`. Do **not**
 add it to `CORS_ORIGINS` — the API refuses to start if you do.
 
+### 5e. The marketing site on Render
+
+The Blueprint's `erp-poc-marketing` is the public website (`apps/marketing`, a React app served as
+static files): the product's pages and a demo form. Set `VITE_API_URL` =
+`https://agyasei-api.fly.dev`; the form posts there, and the page's CSP lets it talk to that origin
+alone. `PRODUCT_NAME` is optional (decision D3).
+
+`poc-api.toml` already sets `MARKETING_ORIGIN = "https://erp-poc-marketing.onrender.com"`. The API
+then **refuses to start** until it also has the secret pepper:
+
+```bash
+fly secrets set --app agyasei-api DEMO_REQUEST_IP_PEPPER="$(openssl rand -base64 48)"
+```
+
+To check it: send the form from your phone, then open **Leads** in the operator console (§5d).
+A request with the hidden field filled, or sent within three seconds of opening the page, is
+thanked but not stored. So is a sixth request in an hour from one address.
+
 ## 6. PowerSync — connect, authenticate, deploy the rules (the IPv6 test)
 
 1. **Database connection:** host `db.<ref>.supabase.co`, port `5432`, database `postgres`, user

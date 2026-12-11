@@ -1751,7 +1751,35 @@ export const operatorAudit = platformSchema.table('operator_audit', {
   action: text('action').notNull(),
   /** The tenant the act is ABOUT — not an owner, so not `tenant_id`. */
   subjectTenantId: uuid('subject_tenant_id'),
+  /** The lead the act is about (0039). Not a foreign key: the audit outlives a purged lead. */
+  subjectLeadId: uuid('subject_lead_id'),
   detail: jsonb('detail').notNull(),
+});
+
+/**
+ * A demo request from the marketing site (0039). PLATFORM data — no tenant owns
+ * it — and OPERATOR-ONLY: app_user holds no privilege; inserts go through
+ * platform.submit_demo_request(). The address is stored only as
+ * HMAC(pepper, address).
+ */
+export const demoRequest = platformSchema.table('demo_request', {
+  id: uuid('id').primaryKey(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  name: text('name').notNull(),
+  company: text('company').notNull(),
+  email: text('email').notNull(),
+  phone: text('phone'),
+  countryCode: char('country_code', { length: 2 }).notNull(),
+  /** '1' | '2-5' | '6-20' | '21+' */
+  outletsBand: text('outlets_band').notNull(),
+  message: text('message'),
+  source: text('source').notNull(),
+  /** 'new' | 'contacted' | 'qualified' | 'converted' | 'rejected' */
+  status: text('status').notNull(),
+  statusChangedAt: timestamp('status_changed_at', { withTimezone: true }),
+  convertedTenantId: uuid('converted_tenant_id'),
+  ipHash: bytea('ip_hash').notNull(),
+  purgeAfter: date('purge_after').notNull(),
 });
 
 /** Alert lifecycle per key — page once, repeat on schedule, announce resolution. */

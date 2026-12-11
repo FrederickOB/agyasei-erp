@@ -83,7 +83,7 @@ jobs:
   # provision → copy link → onboard → activate, against the REAL API over
   # PGlite and the dev IdP — all local to the runner, no Docker, no secrets.
   operator-console:
-    name: operator console (provision → onboard → activate)
+    name: operator console and marketing site (provision → onboard → activate; demo form → lead)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

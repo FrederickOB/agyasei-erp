@@ -65,6 +65,8 @@ export interface ProvisionInput {
     readonly firstOutletName?: string;
     readonly firstOutletCode?: string;
   };
+  /** The demo request this business came from; converted once provisioning succeeds. */
+  readonly leadId?: string;
 }
 
 export interface ProvisionResult {
@@ -89,4 +91,44 @@ export interface ReissueResult {
   readonly tenantId: string;
   readonly onboardingLink: string;
   readonly expiresAt: string;
+}
+
+export const LEAD_STATUSES = ['new', 'contacted', 'qualified', 'converted', 'rejected'] as const;
+export type LeadStatus = (typeof LEAD_STATUSES)[number];
+/** What an operator may set by hand; `converted` comes only from provisioning. */
+export type SettableLeadStatus = Exclude<LeadStatus, 'converted'>;
+
+export interface Lead {
+  readonly leadId: string;
+  readonly createdAt: string;
+  readonly name: string;
+  readonly company: string;
+  readonly email: string;
+  readonly phone: string | null;
+  readonly countryCode: string;
+  readonly outletsBand: string;
+  readonly message: string | null;
+  readonly source: string;
+  readonly status: LeadStatus;
+  readonly statusChangedAt: string | null;
+  readonly convertedTenantId: string | null;
+}
+
+export interface LeadList {
+  readonly rows: readonly Lead[];
+  readonly counts: Readonly<Record<LeadStatus, number>>;
+  readonly nextBefore: string | null;
+}
+
+export interface LeadDetail {
+  readonly lead: Lead;
+  readonly audit: readonly { readonly at: string; readonly action: string; readonly operator: string; readonly detail: unknown }[];
+}
+
+export interface LeadDefaults {
+  readonly leadId: string;
+  readonly legalName: string;
+  /** null when no jurisdiction pack with the lead's country code is provisioned. */
+  readonly jurisdictionCode: string | null;
+  readonly owner: { readonly displayName: string; readonly email: string; readonly phone: string | null };
 }

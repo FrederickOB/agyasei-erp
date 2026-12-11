@@ -1,0 +1,71 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* shadcn/ui tokens (new-york, slate) with an indigo primary — the light SaaS
+   look the back office uses. System fonts only: nothing to download. */
+:root {
+  --radius: 0.75rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.208 0.042 265.755);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.208 0.042 265.755);
+  --primary: oklch(0.511 0.262 276.966);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.962 0.018 272.314);
+  --secondary-foreground: oklch(0.398 0.195 277.366);
+  --muted: oklch(0.984 0.003 247.858);
+  --muted-foreground: oklch(0.446 0.043 257.281);
+  --accent: oklch(0.962 0.018 272.314);
+  --accent-foreground: oklch(0.398 0.195 277.366);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.929 0.013 255.508);
+  --input: oklch(0.869 0.022 252.894);
+  --ring: oklch(0.785 0.115 274.713);
+}
+
+@theme inline {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --animate-queue: queue 4.8s ease-in-out infinite;
+  --animate-wire: wire 1.2s linear infinite;
+  @keyframes queue {
+    0%, 40% { background-color: var(--secondary); }
+    55%, 100% { background-color: oklch(0.925 0.084 155.995); }
+  }
+  @keyframes wire {
+    to { background-position: 28px 0; }
+  }
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body { @apply bg-background text-foreground antialiased; }
+  /* A field focused after a failed submit lands below the sticky header. */
+  input, select, textarea, button { scroll-margin-top: 6rem; }
+}
+
+/* The "wire" between a counter tablet and head office: a moving dashed line. */
+@utility wire-dash {
+  background-image: repeating-linear-gradient(90deg, var(--primary) 0 8px, transparent 8px 14px);
+}

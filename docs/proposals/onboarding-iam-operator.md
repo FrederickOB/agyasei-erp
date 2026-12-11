@@ -505,6 +505,43 @@ answer `202 { ok: true }`, so a bot learns nothing. Limits are 5 an hour per IP 
 - **`apps/marketing`:** **Astro**, static output and no JavaScript by default. It is for prospects
   on phones over slow connections, so a pre-rendered page beats a React bundle, and it adds no new
   runtime to the product. Free Render static site. No tenant #1 names, figures or photos.
+
+  > **As built in PR F.**
+  >
+  > - **Migration `0039_demo_requests`.** `platform.demo_request` as designed in §2, OPERATOR-ONLY
+  >   (`app_user` holds nothing on it; the conformance test classifies it). The one way in is
+  >   `platform.submit_demo_request()`, SECURITY DEFINER and granted to `app_user`, because the
+  >   endpoint runs as the ordinary API role with no tenant. `erp_operator` may read leads and
+  >   update **only** `status`, `status_changed_at` and `converted_tenant_id`; `erp_jobs` may only
+  >   call `platform.purge_demo_requests()`. `operator_audit` gains `subject_lead_id` (not a
+  >   foreign key, so the audit outlives a purged lead).
+  > - **The limits are in the database, not process memory.** §3.5 said "existing `rate-limit.ts`".
+  >   That limiter counts per machine and forgets on restart, so the function enforces 5 an hour
+  >   per address hash, 200 a day overall, and one request per (email, company) a day, under an
+  >   advisory lock. `/public` is also added to the in-memory limiter's prefixes as a first fence.
+  > - **JSON only.** The site sends the form itself, validated first with the API's own schema
+  >   (`@erp/contracts/public`), with `elapsedMs` measured by the page. The endpoint has no form
+  >   parser: any other content type is a 415 before the route runs.
+  > - **A failure to store is a 503**, never a silent success. Every abuse outcome (honeypot, too
+  >   fast, duplicate, limited) answers exactly as an accepted request does.
+  > - **CORS per plane, again.** `MARKETING_ORIGIN` alone may call `/public/*` and may call nothing
+  >   else; the API refuses to start if it is also in `CORS_ORIGINS` or is `OPERATOR_WEB_URL`.
+  >   Production refuses `MARKETING_ORIGIN` without an https origin and a pepper of 32+ characters.
+  > - **Leads in the console.** A Leads tab (status chips with counts, search), a lead page
+  >   (contact, message, follow-up buttons, audit), and **Set up as a business**, which opens New
+  >   business prefilled from `leads.convert` and sends `leadId` to `tenants.provision`. The lead
+  >   becomes `converted` only when provisioning succeeds, once, and is final; `setStatus` cannot
+  >   convert. The jurisdiction is prefilled only when a pack with the lead's country code exists —
+  >   a comparison of data, not a branch on a country.
+  > - **Retention:** `purge_after` defaults to a year; `leads.purge_expired` runs daily.
+  > - **`apps/marketing` is a React + TypeScript app, not Astro** (founder, 11 December 2026):
+  >   Vite, React Router, Tailwind v4, shadcn/ui components and TanStack Query — the stack the
+  >   team already works in. Four pages (home, demo, thanks, privacy) plus not-found. System fonts,
+  >   no third-party requests, no cookies. The page carries a CSP built from `VITE_API_URL`
+  >   (`form-action 'none'`, no `'unsafe-inline'`); `infra/render/build-marketing.mjs` refuses a
+  >   non-https API and checks the built page for the CSP, inline script or style, and remote
+  >   loads. The trade-off against §4's "no JavaScript by default": the site needs JavaScript and
+  >   ships ~135 KB gzipped, so the form no longer works without it.
 - **PWA:** new screens for `/onboard`, `/invite` and `/sign-in` (if D1 is A), a setup checklist
   on the Back Office home page, a Locations admin screen, QR codes on Devices, and automatic
   selection when a location has exactly one active price list.
@@ -538,7 +575,7 @@ sites) and the POC and production runbooks.
 | **C** | `0036` (invites, operator audit, registry RLS for a NOBYPASSRLS operator); `/invite` and `/onboard` (API and PWA screens); staff set-up links; tenant suspension enforced; operator sign-in; `tenants.provision` with checkpoints — **built** | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token; two-tenant invite isolation; provision resumes after an IdP failure; the plane runs under the real `erp_operator` grants |
 | **D** | Generic template; locations API and screen; setup checklist; QR codes; price-list auto-select; `0037` (receipt defaults) and `0038` (incremental closure) — **built** | Isolation on `locations.list`, `locations.types` and `setup.checklist`; sync-scope test that a new location reaches the right devices only; closure equivalence with a full rebuild |
 | **E** | `apps/operator`; `@erp/browser-auth`; per-plane CORS; Render static site — **built** | Playwright: provision → copy link → onboard → activate, end to end against the real API (PGlite) and the dev IdP; a password-only operator and a non-operator are refused; the console's origin cannot call tenant routes and the PWA's cannot call `/operator/*` |
-| **F** | the `demo_request` migration (numbered at merge); `/public/demo-requests`; `apps/marketing` | Honeypot and rate-limit tests; Playwright submits the form → the lead appears in the operator queue |
+| **F** | `0039_demo_requests`; `/public/demo-requests`; the console's lead queue; `apps/marketing` — **built** | Honeypot, too-fast, duplicate, per-address and daily limits (in the database); real-role privilege tests; Playwright: the form → the lead in the operator queue → set up as a business converts it; the honeypot; the site's origin cannot call any other plane |
 
 Every PR runs `pnpm lint:money`, `pnpm lint:payroll`, `pnpm typecheck`, `pnpm build` and the
 affected Vitest suites. No money or payroll code is touched. The generic template ships **no chart

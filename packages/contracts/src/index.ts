@@ -395,3 +395,4 @@ export {
   type UpdateRoleInput,
   type UpdateUserInput,
 } from './admin.js';
+export { demoRequestBody, OUTLET_BANDS, type DemoRequestBody, type OutletBand } from './public.js';

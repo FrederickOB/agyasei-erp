@@ -1,4 +1,4 @@
-import type { TenantStatus } from './types';
+import type { LeadStatus, TenantStatus } from './types';
 
 export function when(iso: string | null, nowMs: number = Date.now()): string {
   if (!iso) return '—';
@@ -47,3 +47,19 @@ export function slugify(name: string): string {
 export function humanStep(step: string): string {
   return step.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 }
+
+export const LEAD_LABEL: Readonly<Record<LeadStatus, string>> = {
+  new: 'New',
+  contacted: 'Contacted',
+  qualified: 'Qualified',
+  converted: 'Became a business',
+  rejected: 'Not a fit',
+};
+
+/** platform.demo_request.outlets_band (migration 0039). */
+export const OUTLETS_LABEL: Readonly<Record<string, string>> = {
+  '1': '1 outlet',
+  '2-5': '2–5 outlets',
+  '6-20': '6–20 outlets',
+  '21+': '21+ outlets',
+};

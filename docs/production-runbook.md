@@ -219,6 +219,27 @@ sensitive permission is refused.
 4. Rollback: restore the two old values. Nothing in the database changed.
 
 ---
+### 1.11 The marketing site and demo requests
+The public website (`apps/marketing`) is a React app served as static files. Its one write is the
+demo form, which posts JSON to the API's `POST /public/demo-requests`. Leads land in `platform.demo_request` and appear under
+**Leads** in the operator console.
+
+1. Generate the pepper (`openssl rand -base64 48`) and set it as the secret
+   `DEMO_REQUEST_IP_PEPPER`. It is the HMAC key for the only trace of a visitor's address that is
+   stored. Production refuses to start with `MARKETING_ORIGIN` set and no pepper (or one shorter
+   than 32 characters).
+2. Set `MARKETING_ORIGIN` in `fly.toml` to the site's origin. It is the **only** origin CORS lets
+   call `/public/*`, and it may call nothing else. **Do not** add it to `CORS_ORIGINS` or make it
+   `OPERATOR_WEB_URL`: the API refuses to start if you do.
+3. Deploy the site with `VITE_API_URL` set to the API (`infra/render/build-marketing.mjs`). The
+   build refuses a non-https API, and it checks the page: the CSP names the API, there is no
+   inline script or style, and nothing is loaded from another origin.
+
+Abuse limits live in the database (`platform.submit_demo_request`, `0039`): 5 an hour per
+address, 200 a day overall, and one request per email and company per day. The honeypot and the
+too-fast check answer exactly as a success does. Leads are deleted a year after they arrive
+(`leads.purge_expired`, daily). Reading leads needs the operator plane, so it is off whenever the
+plane is off (§1.9 step 4); the form keeps taking requests.
 
 ## 2. Secrets
 
@@ -239,6 +260,7 @@ Multi-line PEM: either import it, or replace newlines with `\n` (the apps restor
 | `ERP_LEASE_JWKS` | api | PRIVATE ES256 JWKS for the offline lease — a **separate** ring (refused if it shares a kid) | annually, two-key overlap (02 §2.7) |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID` | api | the managed OIDC provider (ADR-0003 A4): public client, PKCE, redirect `https://<pwa>/auth/callback`. The API exchanges the code server-side, so the provider needs no CORS for the PWA | with the provider |
 | `OIDC_ACCOUNT_URL`, `OIDC_SUBJECT_ISSUER` | api | optional: where a person adds an authenticator app; and, only after a move to a custom sign-in domain, the OLD issuer existing users are recorded under (§1.10) | — |
+| `DEMO_REQUEST_IP_PEPPER` | api | HMAC key for the stored address fingerprint of a demo request (§1.11). Required whenever `MARKETING_ORIGIN` is set. Rotating it only weakens the per-address limit for an hour | 1 year |
 | `IDP_PROVIDER`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` (or `ZITADEL_SERVICE_KEY_JSON`), `PRODUCT_NAME` | api | the IdP **admin** client (`identity/idp/`): finds or creates a person's sign-in identity when an administrator adds them. The service user holds **ORG_USER_MANAGER on one organisation only** — never `IAM_LOGIN_CLIENT`. In Zitadel, **self-registration must be off** on that organisation: the email-linking rule in `docs/proposals/onboarding-iam-operator.md` D4 assumes every identity was created by the platform | 90 days |
 | `ALERT_WEBHOOK_URL` | api | alert sink | as the provider requires |
 | `JOBS_HEARTBEAT_URL` | api | dead-man's switch | — |

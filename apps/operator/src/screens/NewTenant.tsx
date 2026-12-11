@@ -6,8 +6,12 @@
  * The idempotency key is made ONCE for this form. A failed or timed-out submit
  * retried from here RESUMES the same tenant from its last checkpoint; it never
  * makes a second one. "Start over" is the only way to a new key.
+ *
+ * Opened as /new?lead=<id> (from a demo request), the form starts prefilled
+ * from the lead and sends its id, so the lead is marked as this business when
+ * provisioning succeeds. Every prefilled field stays editable.
  */
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useApp, useLoad } from '../app-context';
 import { slugify } from '../format';
 import type { FormFactor, Jurisdiction, ProvisionInput, ProvisionResult, TemplateMeta } from '../types';
@@ -86,8 +90,9 @@ export function problems(d: Draft): Partial<Record<keyof Draft, string>> {
   return p;
 }
 
-export function toInput(d: Draft, idempotencyKey: string): ProvisionInput {
+export function toInput(d: Draft, idempotencyKey: string, leadId?: string | null): ProvisionInput {
   return {
+    ...(leadId ? { leadId } : {}),
     idempotencyKey,
     legalName: d.legalName.trim(),
     slug: d.slug,
@@ -110,13 +115,38 @@ export function toInput(d: Draft, idempotencyKey: string): ProvisionInput {
   };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function leadFromUrl(): string | null {
+  const id = new URLSearchParams(window.location.search).get('lead');
+  return id && UUID_RE.test(id) ? id : null;
+}
+
 export function NewTenant() {
   const { api, navigate, setSession } = useApp();
   const [catalog] = useLoad('catalog', async () => {
     const [jurisdictions, templates] = await Promise.all([api.jurisdictions(), api.templates()]);
     return { jurisdictions, templates };
   });
+  const [leadId, setLeadId] = useState<string | null>(leadFromUrl);
+  const [fromLead] = useLoad(`lead-defaults:${leadId ?? ''}`, () => (leadId ? api.leadDefaults(leadId) : Promise.resolve(null)));
   const [draft, setDraft] = useState<Draft>(blank);
+  // Prefill once, when the lead's defaults arrive. Never overwrites typing.
+  const [prefilled, setPrefilled] = useState(false);
+  useEffect(() => {
+    if (prefilled || fromLead.state !== 'ready' || !fromLead.data) return;
+    const p = fromLead.data;
+    setDraft((d) => ({
+      ...d,
+      legalName: p.legalName,
+      slug: slugify(p.legalName),
+      jurisdictionCode: p.jurisdictionCode ?? d.jurisdictionCode,
+      ownerName: p.owner.displayName,
+      ownerEmail: p.owner.email,
+      ownerPhone: p.owner.phone ?? '',
+    }));
+    setPrefilled(true);
+  }, [fromLead, prefilled]);
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -135,7 +165,7 @@ export function NewTenant() {
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.provision(toInput(draft, key)));
+      setResult(await api.provision(toInput(draft, key, leadId)));
     } catch (err) {
       if (err instanceof Error && err.name === 'SignedOut') setSession(null);
       setError(err instanceof Error ? err.message : String(err));
@@ -172,6 +202,8 @@ export function NewTenant() {
               onClick={() => {
                 setDraft(blank());
                 setKey(crypto.randomUUID());
+                setLeadId(null);
+                window.history.replaceState(null, '', '/new');
                 setResult(null);
                 setShown(false);
               }}
@@ -201,6 +233,18 @@ export function NewTenant() {
           <p className="muted">Creates the tenant, applies a starter template and invites the owner. Nothing goes live until you activate it.</p>
         </div>
       </header>
+      {leadId ? (
+        <div className="card from-lead" data-testid="from-lead">
+          <span className="badge badge-lead-qualified">From a demo request</span>
+          <span className="small muted">
+            {fromLead.state === 'ready' && fromLead.data
+              ? `Prefilled from ${fromLead.data.legalName}. Check every field; the request is marked as this business once it is set up.`
+              : fromLead.state === 'error'
+                ? fromLead.message
+                : 'Loading the request…'}
+          </span>
+        </div>
+      ) : null}
       {catalog.state === 'error' ? (
         <p className="error" role="alert">
           {catalog.message}

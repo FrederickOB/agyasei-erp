@@ -21,6 +21,7 @@
  *   E2E_IDP_ISSUER [http://127.0.0.1:9411]   the dev IdP
  *   E2E_CONSOLE_ORIGIN [http://127.0.0.1:5184]
  *   E2E_PWA_ORIGIN [http://127.0.0.1:5199]   onboarding links point here
+ *   E2E_MARKETING_ORIGIN [http://127.0.0.1:5185]   the demo form posts from here (PR F)
  */
 import { createServer } from 'node:http';
 import { mkdtempSync } from 'node:fs';
@@ -34,6 +35,7 @@ import { adminRunnerFrom, preTenantRunnerFrom } from '../../src/db.js';
 import { identityFromEnv } from '../../src/identity/config.js';
 import { createFakeIdp } from '../../src/identity/idp/fake.js';
 import { operatorPlaneFromEnv } from '../../src/operator/config.js';
+import { publicLeadsFromEnv } from '../../src/public/config.js';
 import { buildServer } from '../../src/server.js';
 
 if (process.env['NODE_ENV'] === 'production') {
@@ -47,6 +49,7 @@ const API = `http://127.0.0.1:${API_PORT}`;
 const IDP = process.env['E2E_IDP_ISSUER'] ?? 'http://127.0.0.1:9411';
 const CONSOLE = process.env['E2E_CONSOLE_ORIGIN'] ?? 'http://127.0.0.1:5184';
 const PWA = process.env['E2E_PWA_ORIGIN'] ?? 'http://127.0.0.1:5199';
+const MARKETING = process.env['E2E_MARKETING_ORIGIN'] ?? 'http://127.0.0.1:5185';
 /** The dev IdP's operator principal (infra/dev-idp USERS). */
 const OPERATOR_SUB = 'dev-head_of_operations';
 
@@ -74,10 +77,15 @@ const operator = operatorPlaneFromEnv(
 );
 if (!operator) throw new Error('the operator plane did not come up — check the stack configuration');
 
+// The public plane, exactly as main.ts reads it. The dev pepper is fine here.
+const publicLeads = publicLeadsFromEnv({ MARKETING_ORIGIN: MARKETING });
+if (!publicLeads) throw new Error('the public plane did not come up — check the stack configuration');
+
 const app = await buildServer({
   deps: { runner, admin, clock, policyStore: createMemoryPolicyStore(), idp, idpLog: () => undefined, publicWebUrl: PWA },
   identity: auth.identity,
   operator,
+  publicLeads: { ...publicLeads, preTenant: preTenantRunnerFrom(db) },
   publicUrl: API,
   logger: false,
   corsOrigins: [PWA],

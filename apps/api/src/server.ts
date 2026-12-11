@@ -17,6 +17,8 @@ import {
 import { authenticateRequest, requestAuth, type ContextOptions } from './context.js';
 import { registerIdentityRoutes } from './identity/routes.js';
 import { registerOperatorRoutes, type OperatorPlane } from './operator/routes.js';
+import type { PreTenantRunner } from './db.js';
+import { registerDemoRequestRoute, type PublicLeadsOptions } from './public/demo-requests.js';
 import { registerRateLimit, type RateLimitOptions } from './rate-limit.js';
 import type { ReadinessResult } from './readiness.js';
 import { appRouter } from './routers/index.js';
@@ -53,6 +55,12 @@ export interface BuildServerOptions extends ContextOptions {
    * the tenant onRequest hook below never sees /operator paths.
    */
   operator?: OperatorPlane | undefined;
+  /**
+   * The public plane: POST /public/demo-requests from the marketing site
+   * (public/demo-requests.ts). Absent → /public/* is a 404. Writes through
+   * platform.submit_demo_request() as app_user with no tenant.
+   */
+  publicLeads?: (PublicLeadsOptions & { preTenant: PreTenantRunner }) | undefined;
 }
 
 /** Routes whose identity comes from the request's own DPoP proof, not a token. */
@@ -81,11 +89,15 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
   // with a credential in hand, and a third origin can drive neither.
   const tenantOrigins = new Set(opts.corsOrigins ?? []);
   const operatorOrigin = opts.operator?.webOrigin ?? null;
+  const marketingOrigin = opts.publicLeads?.marketingOrigin ?? null;
   if (operatorOrigin !== null && tenantOrigins.has(operatorOrigin)) {
     // Listing the console in CORS_ORIGINS would let it drive tenant routes too.
     throw new Error('CORS_ORIGINS must not include OPERATOR_WEB_URL — the console reaches /operator/* through OPERATOR_WEB_URL alone');
   }
-  if (tenantOrigins.size > 0 || operatorOrigin !== null) {
+  if (marketingOrigin !== null && (tenantOrigins.has(marketingOrigin) || marketingOrigin === operatorOrigin)) {
+    throw new Error('MARKETING_ORIGIN must be its own origin — not in CORS_ORIGINS and not OPERATOR_WEB_URL');
+  }
+  if (tenantOrigins.size > 0 || operatorOrigin !== null || marketingOrigin !== null) {
     const base = {
       methods: ['GET', 'POST', 'OPTIONS'],
       // `dpop` carries the device's proof-of-possession on every request.
@@ -101,7 +113,12 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
       // they are not subject to the browser's cross-origin rules anyway.
       if (!origin) return { ...base, origin: true };
       const path = req.url.split('?')[0] ?? '';
-      const allowed = path.startsWith('/operator/') ? origin === operatorOrigin : tenantOrigins.has(origin);
+      // The marketing site reaches /public/* alone, and nothing else does.
+      const allowed = path.startsWith('/operator/')
+        ? origin === operatorOrigin
+        : path.startsWith('/public/')
+          ? origin === marketingOrigin
+          : tenantOrigins.has(origin);
       return { ...base, origin: allowed };
     });
   }
@@ -121,6 +138,7 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
   });
 
   if (opts.operator) await registerOperatorRoutes(app, opts.operator, { publicUrl: opts.publicUrl });
+  if (opts.publicLeads) await registerDemoRequestRoute(app, opts.publicLeads.preTenant, opts.publicLeads);
 
   await app.register(fastifyTRPCPlugin, {
     prefix: '/trpc',

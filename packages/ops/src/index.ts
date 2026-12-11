@@ -69,6 +69,7 @@ export {
   tableDigestJob,
   lostWriteControlJob,
   syncHealthJob,
+  leadPurgeJob,
   POSTING_SWEEP_ACTOR,
   POSTING_RULE_VERSION,
   type BuiltinJobsConfig,

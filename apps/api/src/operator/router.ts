@@ -19,7 +19,17 @@ import { z } from 'zod';
 import { zLocationCode } from '@erp/contracts';
 import { InviteRefused, issueOwnerInvite } from '../identity/invite.js';
 import { zUuid } from '../wire.js';
-import { onboardingLink, provisionTenant } from './provision.js';
+import {
+  LEAD_STATUSES,
+  SETTABLE_LEAD_STATUSES,
+  assertLeadConvertible,
+  getLead,
+  leadWizardDefaults,
+  listLeads,
+  markLeadConverted,
+  setLeadStatus,
+} from './leads.js';
+import { onboardingLink, provisionTenant, provisionTenantId } from './provision.js';
 import {
   activateTenantTx,
   activationReadiness,
@@ -73,6 +83,8 @@ const provisionInput = z
         message: 'name the first branch',
         path: ['firstOutletName'],
       }),
+    /** The demo request this business came from (PR F). Marked converted once provisioning succeeds. */
+    leadId: zUuid.optional(),
   })
   .strict();
 
@@ -195,7 +207,13 @@ export const operatorRouter = opRouter({
       }),
     ),
 
-    provision: opProcedure.input(provisionInput).mutation(({ ctx, input }) => provisionTenant(ctx.deps, ctx.operator, input)),
+    provision: opProcedure.input(provisionInput).mutation(async ({ ctx, input }) => {
+      const { leadId, ...rest } = input;
+      if (leadId) await assertLeadConvertible(ctx.deps.admin, leadId, provisionTenantId(input.idempotencyKey));
+      const result = await provisionTenant(ctx.deps, ctx.operator, rest);
+      if (leadId) await markLeadConverted(ctx.deps.admin, ctx.operator, leadId, result.tenantId);
+      return result;
+    }),
 
     /** provisioning → active, behind the §2.8 tax gate. Rates are never confirmed from here. */
     activate: opProcedure.input(z.object({ tenantId: zUuid }).strict()).mutation(async ({ ctx, input }) => {
@@ -284,6 +302,30 @@ export const operatorRouter = opRouter({
         expiresAt: new Date(issued.expiresAt).toISOString(),
       };
     }),
+  }),
+
+  /** Demo requests from the marketing site (PR F). Platform data; no tenant owns a lead. */
+  leads: opRouter({
+    list: opProcedure
+      .input(
+        z
+          .object({
+            status: z.enum(LEAD_STATUSES).optional(),
+            q: z.string().trim().max(100).optional(),
+            before: z.string().datetime({ offset: true }).optional(),
+          })
+          .strict()
+          .default({}),
+      )
+      .query(({ ctx, input }) => listLeads(ctx.deps.admin, input)),
+    get: opProcedure.input(z.object({ leadId: zUuid }).strict()).query(({ ctx, input }) => getLead(ctx.deps.admin, input.leadId)),
+    setStatus: opProcedure
+      .input(z.object({ leadId: zUuid, status: z.enum(SETTABLE_LEAD_STATUSES) }).strict())
+      .mutation(({ ctx, input }) => setLeadStatus(ctx.deps.admin, ctx.operator, input)),
+    /** Prefills for the New business form. Writes nothing; provision({ leadId }) converts. */
+    convert: opProcedure
+      .input(z.object({ leadId: zUuid }).strict())
+      .query(({ ctx, input }) => leadWizardDefaults(ctx.deps.admin, input.leadId)),
   }),
 });
 

@@ -10,6 +10,12 @@ import { authorize, SignedOut, type AuthDeps } from './auth';
 import type {
   ActivateResult,
   Jurisdiction,
+  Lead,
+  LeadDefaults,
+  LeadDetail,
+  LeadList,
+  LeadStatus,
+  SettableLeadStatus,
   ProvisionInput,
   ProvisionResult,
   ReissueResult,
@@ -83,6 +89,12 @@ export function operatorApi(deps: AuthDeps) {
     suspend: (tenantId: string, reason: string) => m<StatusResult>('tenants.suspend', { tenantId, reason }),
     reactivate: (tenantId: string) => m<StatusResult>('tenants.reactivate', { tenantId }),
     reissueOnboardingLink: (tenantId: string) => m<ReissueResult>('tenants.reissueOnboardingLink', { tenantId }),
+    listLeads: (filter: { status?: LeadStatus; q?: string; before?: string } = {}) =>
+      q<LeadList>('leads.list', Object.keys(filter).length > 0 ? filter : undefined),
+    getLead: (leadId: string) => q<LeadDetail>('leads.get', { leadId }),
+    setLeadStatus: (leadId: string, status: SettableLeadStatus) => m<Lead>('leads.setStatus', { leadId, status }),
+    /** Prefills for New business. Writes nothing. */
+    leadDefaults: (leadId: string) => q<LeadDefaults>('leads.convert', { leadId }),
   };
 }
 

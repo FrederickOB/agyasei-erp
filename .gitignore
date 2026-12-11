@@ -10,3 +10,5 @@ coverage/
 apps/operator/dist-e2e/
 apps/operator/test-results/
 apps/operator/playwright-report/
+apps/marketing/dist/
+apps/marketing/dist-e2e/

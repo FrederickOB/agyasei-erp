@@ -25,6 +25,7 @@ import { createMemoryPolicyStore } from './credit-policy.js';
 import { idpFromEnv } from './identity/idp/config.js';
 import { identityFromEnv, type IdentityEnvResult } from './identity/config.js';
 import { operatorPlaneFromEnv, publicWebUrlFromEnv } from './operator/config.js';
+import { publicLeadsFromEnv } from './public/config.js';
 import { productionLoggerOptions } from './logging.js';
 import { createPgRunners } from './pg-runner.js';
 import { readinessCheck } from './readiness.js';
@@ -114,6 +115,15 @@ try {
   fail(`operator plane configuration: ${err instanceof Error ? err.message : 'invalid'}`);
 }
 
+// The public plane (public/config.ts): the marketing site's demo form. Off
+// unless MARKETING_ORIGIN is set; needs its own secret pepper in production.
+let publicLeads: ReturnType<typeof publicLeadsFromEnv>;
+try {
+  publicLeads = publicLeadsFromEnv(process.env);
+} catch (err) {
+  fail(`public plane configuration: ${err instanceof Error ? err.message : 'invalid'}`);
+}
+
 const app = await buildServer({
   deps: {
     runner: runners.runner,
@@ -128,6 +138,14 @@ const app = await buildServer({
   },
   identity: auth.identity,
   operator,
+  publicLeads: publicLeads
+    ? {
+        ...publicLeads,
+        preTenant: runners.preTenant,
+        // An outcome only — never a name, an email, an address or a body.
+        onEvent: (e) => process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'public', ...e })}\n`),
+      }
+    : undefined,
   publicUrl: auth.publicUrl,
   // Undefined whenever NODE_ENV=production: the HS256 dev path does not exist there.
   jwtSecret: auth.devJwtSecret,

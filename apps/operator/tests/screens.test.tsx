@@ -10,10 +10,33 @@ import { App } from '../src/App';
 import { memoryKeyStore, type AuthDeps, type OperatorSession } from '../src/auth';
 import { problems, toInput } from '../src/screens/NewTenant';
 import { slugify } from '../src/format';
-import type { ProvisionInput, TenantDetail, TenantSummary } from '../src/types';
+import type { Lead, LeadList, ProvisionInput, TenantDetail, TenantSummary } from '../src/types';
 
 const SESSION: OperatorSession = { accessToken: 't', expiresAt: '2999-01-01T00:00:00Z', operator: { issuer: 'https://idp.test', subject: 'ama' } };
 const T1 = '0190f000-0000-7000-8000-000000000001';
+const L1 = '0190f000-0000-7000-8000-0000000000a1';
+
+const lead = (over: Partial<Lead> = {}): Lead => ({
+  leadId: L1,
+  createdAt: '2026-12-10 09:00:00+00',
+  name: 'Yaw Darko',
+  company: 'Darko Cement Ltd',
+  email: 'yaw@darko.test',
+  phone: '+233200000000',
+  countryCode: 'GH',
+  outletsBand: '6-20',
+  message: 'Six depots around Sunyani.',
+  source: 'marketing',
+  status: 'new',
+  statusChangedAt: null,
+  convertedTenantId: null,
+  ...over,
+});
+const leadList = (rows: Lead[] = [lead()]): LeadList => ({
+  rows,
+  counts: { new: 1, contacted: 0, qualified: 0, converted: 0, rejected: 0 },
+  nextBefore: null,
+});
 
 const summary = (over: Partial<TenantSummary> = {}): TenantSummary => ({
   tenantId: T1,
@@ -63,6 +86,15 @@ function stubApi(over: Partial<OperatorApi> = {}): OperatorApi {
     suspend: vi.fn(async () => ({ tenantId: T1, status: 'suspended' })),
     reactivate: vi.fn(async () => ({ tenantId: T1, status: 'active' })),
     reissueOnboardingLink: vi.fn(async () => ({ tenantId: T1, onboardingLink: 'https://app.test/onboard?token=new', expiresAt: '2026-12-08T10:00:00Z' })),
+    listLeads: vi.fn(async () => leadList()),
+    getLead: vi.fn(async () => ({ lead: lead(), audit: [] })),
+    setLeadStatus: vi.fn(async (_id: string, status) => lead({ status })),
+    leadDefaults: vi.fn(async () => ({
+      leadId: L1,
+      legalName: 'Darko Cement Ltd',
+      jurisdictionCode: 'GH',
+      owner: { displayName: 'Yaw Darko', email: 'yaw@darko.test', phone: '+233200000000' },
+    })),
     ...over,
   };
 }
@@ -236,5 +268,67 @@ describe('provisioning', () => {
     expect(slugify('Ébène & Co. — Kumasi')).toBe('ebene-and-co-kumasi');
     expect(slugify('  --A--  ')).toBe('a');
     expect(slugify('x'.repeat(80))).toHaveLength(63);
+  });
+});
+
+describe('leads', () => {
+  it('lists demo requests with counts, filters by status, and opens one', async () => {
+    const api = stubApi();
+    mount(api, '/leads');
+    expect(await screen.findByText('Darko Cement Ltd')).toBeTruthy();
+    expect(screen.getByText('6–20 outlets')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Leads' }).getAttribute('aria-current')).toBe('page');
+    fireEvent.click(screen.getByRole('button', { name: /^Qualified/ }));
+    await waitFor(() => expect(api.listLeads).toHaveBeenLastCalledWith({ status: 'qualified' }));
+    fireEvent.click(screen.getByRole('button', { name: /^All/ }));
+    fireEvent.click(await screen.findByText('Darko Cement Ltd'));
+    await waitFor(() => expect(api.getLead).toHaveBeenCalledWith(L1));
+    expect(window.location.pathname).toBe(`/leads/${L1}`);
+  });
+
+  it('shows who asked and moves the status', async () => {
+    const api = stubApi();
+    mount(api, `/leads/${L1}`);
+    expect((await screen.findByTestId('lead-message')).textContent).toBe('Six depots around Sunyani.');
+    expect(screen.getByText('yaw@darko.test')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mark contacted' }));
+    await waitFor(() => expect(api.setLeadStatus).toHaveBeenCalledWith(L1, 'contacted'));
+    // `converted` is never offered by hand.
+    expect(screen.queryByRole('button', { name: /became a business/i })).toBeNull();
+  });
+
+  it('a converted lead is final and links to its business', async () => {
+    const api = stubApi({ getLead: vi.fn(async () => ({ lead: lead({ status: 'converted', convertedTenantId: T1 }), audit: [] })) });
+    mount(api, `/leads/${L1}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the business' }));
+    expect(window.location.pathname).toBe(`/tenants/${T1}`);
+    expect(screen.queryByRole('button', { name: /^Mark/ })).toBeNull();
+  });
+
+  it('Set up as a business opens New business prefilled, and sends the lead id', async () => {
+    const api = stubApi();
+    mount(api, `/leads/${L1}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up as a business' }));
+    expect(window.location.search).toBe(`?lead=${L1}`);
+    expect((await screen.findByTestId('from-lead')).textContent).toContain('Prefilled from Darko Cement Ltd');
+    await waitFor(() => expect((screen.getByLabelText('Legal name') as HTMLInputElement).value).toBe('Darko Cement Ltd'));
+    expect((screen.getByLabelText('Slug') as HTMLInputElement).value).toBe('darko-cement-ltd');
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe('yaw@darko.test');
+    await waitFor(() => expect((screen.getByRole('combobox', { name: 'Jurisdiction' }) as HTMLSelectElement).value).toBe('GH'));
+    fireEvent.click(screen.getByRole('radio', { name: /General distribution/ }));
+    fireEvent.change(screen.getByLabelText('Time zone'), { target: { value: 'Africa/Accra' } });
+    fireEvent.change(screen.getByLabelText('Branch name'), { target: { value: 'Sunyani depot' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create business' }));
+    });
+    expect(api.provision).toHaveBeenCalledWith(expect.objectContaining({ leadId: L1, legalName: 'Darko Cement Ltd' }));
+  });
+
+  it('a malformed ?lead= is ignored, and the form is the ordinary one', async () => {
+    const api = stubApi();
+    mount(api, '/new?lead=not-a-uuid');
+    await screen.findByRole('combobox', { name: 'Jurisdiction' });
+    expect(screen.queryByTestId('from-lead')).toBeNull();
+    expect(api.leadDefaults).not.toHaveBeenCalled();
   });
 });

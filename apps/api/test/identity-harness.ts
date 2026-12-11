@@ -23,6 +23,7 @@ import { accessTokenHash } from '../src/identity/dpop.js';
 import { generateKeyRing, type KeyRing } from '../src/identity/keys.js';
 import { createIdTokenVerifier, type OidcConfig, type OidcDiscovery } from '../src/identity/oidc.js';
 import type { OperatorPlane } from '../src/operator/routes.js';
+import type { PublicLeadsOptions } from '../src/public/demo-requests.js';
 import { HOUR_MS, createRateLimiter } from '../src/identity/rate-limit.js';
 import { createIdentityService, type IdentityService, type IdentityServiceOptions } from '../src/identity/service.js';
 import { buildServer } from '../src/server.js';
@@ -116,7 +117,11 @@ export interface RigParts {
 export async function createIdentityRig(
   serviceOverrides: Partial<IdentityServiceOptions> = {},
   oidcOverrides: Partial<Pick<OidcConfig, 'subjectIssuer' | 'accountUrl'>> = {},
-  serverExtras: { operator?: (parts: RigParts) => OperatorPlane; corsOrigins?: readonly string[] } = {},
+  serverExtras: {
+    operator?: (parts: RigParts) => OperatorPlane;
+    corsOrigins?: readonly string[];
+    publicLeads?: PublicLeadsOptions;
+  } = {},
 ): Promise<IdentityRig> {
   const h = await createApiHarness();
   const { privateKey: idpPrivate, publicKey: idpPublic } = await generateKeyPair('ES256');
@@ -154,6 +159,7 @@ export async function createIdentityRig(
     publicUrl: API,
     operator: serverExtras.operator?.({ h, signing, idpKeys, idpDiscovery }),
     corsOrigins: serverExtras.corsOrigins,
+    publicLeads: serverExtras.publicLeads ? { ...serverExtras.publicLeads, preTenant: preTenantRunnerFrom(h.db) } : undefined,
   });
 
   async function idToken(
