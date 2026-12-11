@@ -747,6 +747,10 @@ export const userAccount = tenantTable(
     subjectIssuer: text('subject_issuer'),
     /** The IdP's `sub`. No password material in this schema, ever (02 §2.2). */
     subjectRef: text('subject_ref'),
+    /** Display and invite delivery only (migration 0034). Never an identity. */
+    email: text('email'),
+    /** E.164, display only (migration 0034). */
+    phone: text('phone'),
   },
   (t) => [index('user_account_staff_ix').on(t.tenantId, t.staffId)],
 );

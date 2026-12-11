@@ -24,15 +24,44 @@ const permissionCode = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/)
 
 export const USER_STATUSES = ['ACTIVE', 'SUSPENDED', 'DISABLED'] as const;
 
+/** Lower-cased; never an RFC 2606 `.invalid` address (the platform's placeholder for "no email"). */
+export const zEmail = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254)
+  .email()
+  .refine((e) => !/\.invalid$/i.test(e), 'not a deliverable address');
+/** E.164: + and 7–15 digits. */
+export const zPhone = z.string().trim().regex(/^\+[1-9][0-9]{6,14}$/, 'phone must be in international form, e.g. +233241234567');
+
 export const createUserInput = z
   .object({
     ...mutationEnvelope,
     username: z.string().trim().min(2).max(64).regex(/^[a-z0-9._-]+$/i),
     displayName: z.string().trim().min(1).max(120),
-    /** The IdP subject this user signs in as. Optional: link later. */
+    /**
+     * Where the sign-in invitation goes, and what the People screen shows.
+     * Never an identity: sign-in maps the IdP's iss + sub only. With an IdP
+     * admin client configured, the server finds or creates the person's
+     * sign-in identity from this; without one, a person with no email gets a
+     * sign-in identity that belongs to this company alone (D4).
+     */
+    email: zEmail.optional(),
+    /** E.164, display only. */
+    phone: zPhone.optional(),
+    /**
+     * The IdP subject this user signs in as, pasted by hand — the path for a
+     * server with no IdP admin client. Optional: link later. Not together
+     * with `email`.
+     */
     subjectRef: z.string().trim().min(1).max(255).optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => !(v.email !== undefined && v.subjectRef !== undefined), {
+    message: 'give an email or a sign-in subject, not both',
+    path: ['subjectRef'],
+  });
 export type CreateUserInput = z.input<typeof createUserInput>;
 
 export const updateUserInput = z

@@ -24,6 +24,7 @@
 import { fileURLToPath } from 'node:url';
 import { createHlcClock, randomHlcNode } from '@erp/db';
 import { createMemoryPolicyStore } from './credit-policy.js';
+import { idpFromEnv } from './identity/idp/config.js';
 import { identityFromEnv } from './identity/config.js';
 import { createPgRunners } from './pg-runner.js';
 import { buildServer } from './server.js';
@@ -50,6 +51,9 @@ const auth = await identityFromEnv(process.env, { runner, preTenant, clock }, {
   keysFile: fileURLToPath(new URL('../.dev-keys.json', import.meta.url)),
 });
 
+// IDP_PROVIDER=fake gives the dev stack an in-memory IdP admin surface.
+const idp = idpFromEnv(process.env);
+
 const app = await buildServer({
   deps: {
     runner,
@@ -58,6 +62,9 @@ const app = await buildServer({
     // Q4 seam: in-memory policy store, default UNCONFIRMED → accrual fails
     // closed (phase1-status §3) — unchanged here.
     policyStore: createMemoryPolicyStore(),
+    idp,
+    // Tenant, user id and an outcome only — never an email, a name or a body.
+    idpLog: (e) => process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'idp', ...e })}\n`),
   },
   jwtSecret: auth.devJwtSecret,
   identity: auth.identity,

@@ -71,6 +71,9 @@ export interface AdminUser {
   readonly status: string;
   readonly linkedToIdentityProvider: boolean;
   readonly subjectRef: string | null;
+  /** Display and invite delivery only — never an identity. */
+  readonly email: string | null;
+  readonly phone: string | null;
   readonly openSessions: number;
   readonly assignments: readonly AdminAssignment[];
 }
@@ -132,6 +135,9 @@ const mapUsers = (json: unknown): AdminUser[] =>
       status: asString(r['status'], 'status'),
       linkedToIdentityProvider: asBoolean(r['linkedToIdentityProvider'], 'linked'),
       subjectRef: asOptionalString(r['subjectRef'], 'subjectRef'),
+      // Absent from an API older than migration 0034: read as "none".
+      email: r['email'] === undefined ? null : asOptionalString(r['email'], 'email'),
+      phone: r['phone'] === undefined ? null : asOptionalString(r['phone'], 'phone'),
       openSessions: asCount(r['openSessions'], 'openSessions'),
       assignments: asArray(r['assignments'], 'assignments').map((a, j) => {
         const x = asRecord(a, `assignments[${j}]`);

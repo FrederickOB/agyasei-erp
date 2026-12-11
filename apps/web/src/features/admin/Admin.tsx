@@ -120,6 +120,8 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
   const act = useAct();
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [subject, setSubject] = useState('');
   const [assignFor, setAssignFor] = useState<string | null>(null);
   const [roleId, setRoleId] = useState('');
@@ -149,13 +151,17 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
                   idempotencyKey: key(),
                   username: username.trim(),
                   displayName: displayName.trim(),
-                  ...(subject.trim() ? { subjectRef: subject.trim() } : {}),
+                  ...(email.trim() ? { email: email.trim() } : {}),
+                  ...(phone.trim() ? { phone: phone.trim() } : {}),
+                  ...(subject.trim() && !email.trim() ? { subjectRef: subject.trim() } : {}),
                 },
                 o,
               ),
             () => {
               setUsername('');
               setDisplayName('');
+              setEmail('');
+              setPhone('');
               setSubject('');
               refresh();
             },
@@ -172,9 +178,29 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
           <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
         </label>
         <label className="admin-field">
-          <span>Sign-in identity (IdP subject)</span>
-          <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="optional — link later" />
+          <span>Email</span>
+          <input
+            type="email"
+            inputMode="email"
+            autoComplete="off"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="optional — they get an email to set their password"
+          />
         </label>
+        <label className="admin-field">
+          <span>Phone</span>
+          <input type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="optional — e.g. +233241234567" />
+        </label>
+        {email.trim() === '' ? (
+          <details className="admin-field">
+            <summary>Already has a sign-in identity?</summary>
+            <label className="admin-field">
+              <span>Identity provider subject</span>
+              <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="only if your administrator gave you one" />
+            </label>
+          </details>
+        ) : null}
         <button type="submit" className="primary-action pressable" disabled={act.busy || username.trim().length < 2 || displayName.trim() === ''}>
           Add
         </button>
@@ -189,7 +215,8 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
               <div className="admin-row">
                 <strong>{u.displayName}</strong>
                 <span className="admin-meta">
-                  {u.username} · {u.status.toLowerCase()} · {u.linkedToIdentityProvider ? 'linked to sign-in' : 'not linked'} ·{' '}
+                  {u.username}
+                  {u.email ? ` · ${u.email}` : ''} · {u.status.toLowerCase()} · {u.linkedToIdentityProvider ? 'can sign in' : 'no sign-in yet'} ·{' '}
                   {u.openSessions} open session(s)
                 </span>
               </div>

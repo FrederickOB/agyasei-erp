@@ -184,6 +184,7 @@ Multi-line PEM: either import it, or replace newlines with `\n` (the apps restor
 | `ERP_SIGNING_JWKS` | api | PRIVATE ES256 JWKS for access and sync tokens: `node infra/scripts/gen-identity-keys.mjs signing-YYYY-MM`. First key signs, all verify; public halves served at `/.well-known/jwks.json` | new key first, old key kept until its tokens expire (15 min) |
 | `ERP_LEASE_JWKS` | api | PRIVATE ES256 JWKS for the offline lease — a **separate** ring (refused if it shares a kid) | annually, two-key overlap (02 §2.7) |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID` | api | the managed OIDC provider (ADR-0003 A4): public client, PKCE, redirect `https://<pwa>/auth/callback`, CORS allowed on its token endpoint | with the provider |
+| `IDP_PROVIDER`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` (or `ZITADEL_SERVICE_KEY_JSON`), `PRODUCT_NAME` | api | the IdP **admin** client (`identity/idp/`): finds or creates a person's sign-in identity when an administrator adds them. The service user holds **ORG_USER_MANAGER on one organisation only** — never `IAM_LOGIN_CLIENT`. In Zitadel, **self-registration must be off** on that organisation: the email-linking rule in `docs/proposals/onboarding-iam-operator.md` D4 assumes every identity was created by the platform | 90 days |
 | `ALERT_WEBHOOK_URL` | api | alert sink | as the provider requires |
 | `JOBS_HEARTBEAT_URL` | api | dead-man's switch | — |
 | `PS_DATA_SOURCE_URI` | powersync | `powersync_repl`, **direct** | 90 days |

@@ -22,6 +22,7 @@ import { createHlcClock, MIGRATIONS_DIR, randomHlcNode } from '@erp/db';
 import { ConfigError, listMigrationFiles, pgPoolConfig } from '@erp/ops';
 import { loadApiConfig } from './config.js';
 import { createMemoryPolicyStore } from './credit-policy.js';
+import { idpFromEnv } from './identity/idp/config.js';
 import { identityFromEnv, type IdentityEnvResult } from './identity/config.js';
 import { productionLoggerOptions } from './logging.js';
 import { createPgRunners } from './pg-runner.js';
@@ -71,6 +72,15 @@ try {
   fail(`identity configuration: ${err instanceof Error ? err.message : 'invalid'}`);
 }
 
+// The IdP admin client (identity/idp/config.ts): optional, but refuses to
+// start half-configured. Messages name variables, never values.
+let idp: ReturnType<typeof idpFromEnv>;
+try {
+  idp = idpFromEnv(process.env);
+} catch (err) {
+  fail(`identity provider configuration: ${err instanceof Error ? err.message : 'invalid'}`);
+}
+
 // Bundled: dist/bin/main.js → dist/migrations (MIGRATIONS_DIR resolves there
 // by itself). From source: packages/db/migrations.
 const migrationsDir = cfg.MIGRATIONS_DIR ?? MIGRATIONS_DIR;
@@ -84,6 +94,9 @@ const app = await buildServer({
     clock,
     // Q4 seam, unchanged from dev: default UNCONFIRMED → fee accrual fails closed.
     policyStore: createMemoryPolicyStore(),
+    idp,
+    // Tenant, user id and an outcome only — never an email, a name or a body.
+    idpLog: (e) => process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'idp', ...e })}\n`),
   },
   identity: auth.identity,
   publicUrl: auth.publicUrl,

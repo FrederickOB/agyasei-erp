@@ -52,13 +52,14 @@ import {
 } from '@erp/contracts';
 import type { Queryable } from '../db.js';
 import { recordIdentityEvent } from '../identity/audit.js';
+import { IdpLinkFailed, linkOrCreateIdentity } from '../identity/idp/link.js';
 import {
   ENROLMENT_CODE_TTL_S,
   displayEnrolmentCode,
   generateEnrolmentCode,
   hashEnrolmentCode,
 } from '../identity/enrolment-code.js';
-import { runIdempotent, type JsonValue } from '../pipeline.js';
+import { runIdempotent, writeAlreadyRecorded, type JsonValue } from '../pipeline.js';
 import { DENY, permissionState, type PermissionState } from '../permissions.js';
 import { router, tenantProcedure, type Context } from '../trpc.js';
 
@@ -141,6 +142,65 @@ async function rolePermissions(tx: Queryable, roleId: string): Promise<{ isOwner
     [roleId],
   );
   return { isOwner: false, perms: perms.rows.map((p) => ({ code: p.permission_code, bound: p.bound })) };
+}
+
+/**
+ * Bring the IdP subject in line with the user's CURRENT status (D4 rule 2).
+ *
+ *  - Not ACTIVE here, and ACTIVE in no other tenant → deactivate at the IdP.
+ *  - Not ACTIVE here, but ACTIVE elsewhere → leave it: this tenant cannot lock
+ *    a person out of another tenant.
+ *  - ACTIVE here, and held by NO other tenant → reactivate at the IdP (a no-op
+ *    if it was never deactivated).
+ *  - ACTIVE here, but held elsewhere → leave it: this tenant cannot undo a
+ *    deactivation made for another tenant's reasons, or by an operator.
+ *
+ * Reads the status AFTER the write committed, so a replay or a racing change
+ * acts on what is true now. Any failure — the IdP down, or the check refusing
+ * — leaves the IdP subject exactly as it is. Tenant access is decided by
+ * user_account.status, which sign-in checks on every request and which has
+ * already changed.
+ */
+async function syncIdpStatus(ctx: AdminCtx, userId: string): Promise<void> {
+  const idp = ctx.deps.idp;
+  if (!idp) return;
+  const tenantId = ctx.identity.tenantId;
+  const log = (outcome: string): void => ctx.deps.idpLog?.({ op: 'status', tenantId, userId, outcome });
+  let row: { subject: string; active: boolean; heldElsewhere: boolean } | null;
+  try {
+    row = await ctx.deps.runner.withTenant(tenantId, async (tx) => {
+      const u = await tx.query<{ subject_issuer: string | null; subject_ref: string | null; status: string }>(
+        `select subject_issuer, subject_ref, status from app.user_account where id = $1 and deleted_at is null`,
+        [userId],
+      );
+      const r = u.rows[0];
+      if (!r?.subject_ref || r.subject_issuer !== idp.issuer) return null;
+      const active = r.status === 'ACTIVE';
+      // Deactivating asks "ACTIVE anywhere else?"; reactivating asks "held AT
+      // ALL anywhere else?" — the stricter question for the riskier act.
+      const other = await tx.query<{ v: boolean }>(
+        `select platform.subject_held_elsewhere($1, $2, $3) as v`,
+        [r.subject_issuer, r.subject_ref, !active],
+      );
+      return { subject: r.subject_ref, active, heldElsewhere: other.rows[0]?.v !== false };
+    });
+  } catch {
+    log('failed');
+    return;
+  }
+  if (!row) return log('skipped');
+  if (row.heldElsewhere) return log('kept_shared');
+  try {
+    if (row.active) {
+      await idp.reactivate(row.subject);
+      log('reactivated');
+    } else {
+      await idp.deactivate(row.subject);
+      log('deactivated');
+    }
+  } catch {
+    log('failed');
+  }
 }
 
 /** §2.4 rule 3: the granter must cover `perms` at every location in `locations`. */
@@ -269,8 +329,10 @@ export const adminRouter = router({
           display_name: string;
           status: string;
           subject_ref: string | null;
+          email: string | null;
+          phone: string | null;
         }>(
-          `select id, username, display_name, status, subject_ref
+          `select id, username, display_name, status, subject_ref, email, phone
              from app.user_account where deleted_at is null order by display_name, username`,
         );
         const assignments = await tx.query<{
@@ -308,6 +370,8 @@ export const adminRouter = router({
           status: u.status,
           linkedToIdentityProvider: u.subject_ref !== null,
           subjectRef: u.subject_ref,
+          email: u.email,
+          phone: u.phone,
           openSessions: openSessions.get(u.id) ?? 0,
           assignments: assignments.rows
             .filter((a) => a.user_id === u.id)
@@ -328,13 +392,61 @@ export const adminRouter = router({
 
     create: adminProcedure.input(createUserInput).mutation(async ({ ctx, input }) => {
       ctx.permissions.requireTenantWide('admin.user.manage');
-      const issuer = ctx.identityService?.oidcIssuer() ?? null;
+      const idp = ctx.deps.idp;
+      const issuer = idp?.issuer ?? ctx.identityService?.oidcIssuer() ?? null;
       if (input.subjectRef !== undefined && issuer === null) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message: 'no identity provider is configured on this server, so a user cannot be linked to one',
         });
       }
+      const tenantId = ctx.identity.tenantId;
+      const email = input.email ?? null;
+      const phone = input.phone ?? null;
+
+      // ── The sign-in identity, found or created at the IdP (D4) ──────────
+      // BEFORE the write and OUTSIDE any transaction: a network call never
+      // holds a pooled connection or an open transaction. A retry of a
+      // request that already applied is answered by runIdempotent's replay
+      // below and never reaches the IdP twice.
+      let subjectRef: string | null = input.subjectRef ?? null;
+      if (idp && subjectRef === null) {
+        const fresh = await ctx.deps.runner.withTenant(tenantId, async (tx) => {
+          if (await writeAlreadyRecorded(tx, input.idempotencyKey)) return false;
+          const clash = await tx.query(
+            `select 1 from app.user_account where username = $1 and deleted_at is null`,
+            [input.username],
+          );
+          if (clash.rows.length > 0) throw new TRPCError({ code: 'CONFLICT', message: `username ${input.username} is taken` });
+          return true;
+        });
+        if (fresh) {
+          try {
+            const linked = await linkOrCreateIdentity(idp, {
+              tenantId,
+              username: input.username,
+              displayName: input.displayName,
+              email,
+              phone,
+            });
+            subjectRef = linked.subject;
+            // The outcome goes to the SERVER log only. Returning it, or putting
+            // it in the tenant's audit trail, would tell this tenant whether the
+            // person already uses the platform elsewhere (D4 rule 1).
+            ctx.deps.idpLog?.({ op: 'link', tenantId, userId: null, outcome: linked.outcome });
+          } catch (err) {
+            const cause = err instanceof IdpLinkFailed ? err.cause_ : 'unavailable';
+            ctx.deps.idpLog?.({ op: 'link', tenantId, userId: null, outcome: `failed:${cause}` });
+            // ONE message for every cause, so squatted / ambiguous / down are
+            // indistinguishable to the caller.
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: err instanceof IdpLinkFailed ? err.message : new IdpLinkFailed('unavailable').message,
+            });
+          }
+        }
+      }
+
       const result = await runIdempotent<JsonValue>(
         pipelineDeps(ctx),
         ctx.identity,
@@ -346,13 +458,15 @@ export const adminRouter = router({
             [input.username],
           );
           if (clash.rows.length > 0) throw new TRPCError({ code: 'CONFLICT', message: `username ${input.username} is taken` });
-          if (input.subjectRef !== undefined) {
+          if (subjectRef !== null) {
+            // Same tenant only — RLS scopes this read, so it says nothing
+            // about any other tenant.
             const linked = await tx.query(
               `select 1 from app.user_account where subject_issuer = $1 and subject_ref = $2 and deleted_at is null`,
-              [issuer, input.subjectRef],
+              [issuer, subjectRef],
             );
             if (linked.rows.length > 0) {
-              throw new TRPCError({ code: 'CONFLICT', message: 'that sign-in identity is already linked to a user here' });
+              throw new TRPCError({ code: 'CONFLICT', message: 'that person already has a user here' });
             }
           }
           const userId = deterministicUuid(input.idempotencyKey, 'user');
@@ -361,13 +475,15 @@ export const adminRouter = router({
             apply: async (atx) => {
               await atx.query(
                 `insert into app.user_account
-                   (tenant_id, id, write_id, hlc, username, display_name, status, subject_issuer, subject_ref)
-                 values ($1,$2,$3,$4,$5,$6,'ACTIVE',$7,$8)`,
+                   (tenant_id, id, write_id, hlc, username, display_name, status, subject_issuer, subject_ref, email, phone)
+                 values ($1,$2,$3,$4,$5,$6,'ACTIVE',$7,$8,$9,$10)`,
                 [
                   ctx.identity.tenantId, userId, input.idempotencyKey, ctx.deps.clock.next(),
                   input.username, input.displayName,
-                  input.subjectRef === undefined ? null : issuer,
-                  input.subjectRef ?? null,
+                  subjectRef === null ? null : issuer,
+                  subjectRef,
+                  email,
+                  phone,
                 ],
               );
               await audit(ctx, atx, input.idempotencyKey, {
@@ -375,7 +491,8 @@ export const adminRouter = router({
                 permissionUsed: 'admin.user.manage',
                 subjectTable: 'user_account',
                 subjectId: userId,
-                after: { username: input.username, displayName: input.displayName, linked: input.subjectRef !== undefined },
+                // `linked` only — never whether the identity already existed (D4 rule 1).
+                after: { username: input.username, displayName: input.displayName, linked: subjectRef !== null },
               });
             },
           };
@@ -501,6 +618,11 @@ export const adminRouter = router({
           },
         };
       });
+      // Tenant access is already gone: user_account.status is checked on
+      // every sign-in, refresh and request, and the sessions are revoked
+      // above. What follows is defence in depth at the IdP, after commit, and
+      // its result is never returned (D4 rule 1).
+      await syncIdpStatus(ctx, input.userId);
       return { userId: input.userId, status: input.status };
     }),
 

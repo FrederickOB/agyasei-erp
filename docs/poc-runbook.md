@@ -147,6 +147,7 @@ config is `infra/fly/poc-api.toml`.
    | `CORS_ORIGINS`                                              | the PWA's origin, e.g. `https://erp-poc-web.onrender.com`  |
    | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                     |
    | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                     |
+   | `IDP_PROVIDER=zitadel`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` _(optional)_ | step 2: a service user with ORG_USER_MANAGER on the org; self-registration **off** |
    | `JOBS_HEARTBEAT_URL`                                        | step 7.2                                                   |
    | `ALERT_WEBHOOK_URL` _(optional)_                            | step 7.3                                                   |
 
