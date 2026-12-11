@@ -18,10 +18,12 @@ import { saleReturnsRouter } from './sale-returns.js';
 import { salesRouter } from './sales.js';
 import { sequenceRouter } from './sequence.js';
 import { sessionRouter } from './session.js';
+import { setupRouter } from './setup.js';
 
 export const appRouter = router({
   provisioning: provisioningRouter,
   session: sessionRouter,
+  setup: setupRouter,
   catalogue: catalogueRouter,
   inventory: inventoryRouter,
   // HQ's one-time bulk load of opening STOCK (0031; Q20). Posts nothing to the GL.

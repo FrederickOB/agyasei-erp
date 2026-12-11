@@ -162,6 +162,7 @@ export async function createApiHarness(): Promise<ApiHarness> {
     admin: adminRunnerFrom(db),
     clock: createHlcClock(hlcNodeFromName('api-test-node')),
     policyStore,
+    publicWebUrl: 'https://pwa.test',
   };
 
   // -------------------------------------------------------------------------
@@ -409,9 +410,10 @@ export async function createApiHarness(): Promise<ApiHarness> {
 
   async function applyTemplateHere(tenantId: string, includePilotLocations = true): Promise<void> {
     // grant: 'none' — the template is what CREATES the tenant's roles and its
-    // location tree, so there is nothing to be granted at yet. Onboarding is
-    // the bootstrap edge of the RBAC model and provisioning.applyTemplate is
-    // deliberately not permission-gated for exactly that reason.
+    // location tree, so there is nothing to be granted at yet. That is the
+    // bootstrap edge: provisioning.applyTemplate is ungated ONLY while the
+    // tenant has never had a role. After that it needs tenant-wide
+    // admin.role.manage and admin.location.manage (see provisioning.ts).
     const identity = await identityFor(tenantId, { role: 'onboarding', grant: 'none' });
     await callerFor(identity).provisioning.applyTemplate({
       template: 'construction-materials-gh',

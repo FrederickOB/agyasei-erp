@@ -21,7 +21,7 @@ import type { InviteInspectResponse } from '@erp/contracts';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { AuthPhase, DeviceAuth } from '../../data/auth/device-auth';
 import { AuthError } from '../../data/auth/device-auth';
-import { acceptInvite, inspectInvite, takeInviteLink, type InviteLink } from '../../data/auth/invite';
+import { acceptInvite, inspectInvite, takeEnrolLink, takeInviteLink, type InviteLink } from '../../data/auth/invite';
 import { describeRemaining } from '../../data/auth/lease';
 import { PIN_LENGTH, isValidPin } from '../../data/auth/pin';
 import { Icon } from '../../ui/Icon';
@@ -136,8 +136,15 @@ export function PinPad({
 // Screens
 // ---------------------------------------------------------------------------
 
-export function EnrolScreen({ auth }: { readonly auth: DeviceAuth }): ReactNode {
-  const [code, setCode] = useState('');
+export function EnrolScreen({
+  auth,
+  initialCode = null,
+}: {
+  readonly auth: DeviceAuth;
+  /** From a scanned QR code (`/#enrol=…`). Prefilled, never submitted for the person. */
+  readonly initialCode?: string | null;
+}): ReactNode {
+  const [code, setCode] = useState(initialCode ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = (): void => {
@@ -155,8 +162,9 @@ export function EnrolScreen({ auth }: { readonly auth: DeviceAuth }): ReactNode 
       </span>
       <h1>Set up this device</h1>
       <p className="device-gate-message">
-        Enter the one-time code from the back office. It is 8 letters and digits and lasts 15
-        minutes. This device makes its own key; the key never leaves it.
+        {initialCode !== null
+          ? 'The code from the QR code you scanned is filled in below. Check it matches the screen in the back office, then press Set up. This device makes its own key; the key never leaves it.'
+          : 'Enter the one-time code from the back office, or scan its QR code with this device’s camera. It is 8 letters and digits and lasts 15 minutes. This device makes its own key; the key never leaves it.'}
       </p>
       <form
         className="enrol-form"
@@ -512,6 +520,7 @@ export function AuthGate({
   const [callbackError, setCallbackError] = useState<{ message: string; accountUrl: string | null } | null>(null);
   // Read once, then stripped from the address bar (data/auth/invite.ts).
   const [link, setLink] = useState<InviteLink | null>(() => takeInviteLink(window.location, window.history));
+  const [enrolCode] = useState<string | null>(() => takeEnrolLink(window.location, window.history));
 
   const reload = useCallback(() => {
     void auth.phase().then(setPhase);
@@ -543,7 +552,7 @@ export function AuthGate({
   switch (phase.kind) {
     case 'unenrolled':
       if (link?.kind === 'onboard') return <OnboardScreen auth={auth} token={link.token} />;
-      return <EnrolScreen auth={auth} />;
+      return <EnrolScreen auth={auth} initialCode={enrolCode} />;
     case 'revoked':
       return <RevokedScreen phase={phase} />;
     case 'pin-setup':

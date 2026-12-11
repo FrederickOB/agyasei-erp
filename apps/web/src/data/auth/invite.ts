@@ -36,6 +36,32 @@ export function takeInviteLink(loc: Pick<Location, 'pathname' | 'search'>, histo
   return TOKEN_RE.test(token) ? { kind, token } : { kind, token: '' };
 }
 
+const ENROL_HASH_RE = /^#enrol=([^&]*)$/;
+const ENROL_CODE_RE = /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/;
+
+/**
+ * A scanned enrolment QR code opens `/#enrol=XXXX-XXXX` (admin.devices.
+ * issueCode's `enrolUrl`). The code rides in the FRAGMENT, which no browser
+ * sends to a server. Read it once and strip it from the address bar, so it is
+ * not left in history or on screen. Returns the code to PREFILL — the person
+ * still presses "Set up" — or null when this page is not such a link.
+ */
+export function takeEnrolLink(
+  loc: Pick<Location, 'pathname' | 'search' | 'hash'>,
+  history?: Pick<History, 'replaceState'>,
+): string | null {
+  const m = ENROL_HASH_RE.exec(loc.hash);
+  if (!m) return null;
+  history?.replaceState(null, '', `${loc.pathname}${loc.search}`);
+  let code: string;
+  try {
+    code = decodeURIComponent(m[1] ?? '').trim().toUpperCase();
+  } catch {
+    return null;
+  }
+  return ENROL_CODE_RE.test(code) ? code : null;
+}
+
 async function post(apiUrl: string, path: string, body: unknown, fetchFn: typeof fetch): Promise<Record<string, unknown>> {
   const res = await fetchFn(`${apiUrl}${path}`, {
     method: 'POST',

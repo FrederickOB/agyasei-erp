@@ -254,6 +254,21 @@ describe('binding a device to the price list its tenant configured', () => {
     expect(blocksSales(state)).toBe(false);
   });
 
+  it('binds a new business’s ONLY list with no one asked (onboarding PR D: price-list auto-select)', async () => {
+    // The generic template seeds exactly one tenant-wide list. A first device
+    // must be able to sell on it without anyone opening a settings page.
+    const db = openTestDb();
+    await provisionLocation(db);
+    const only = await seedPriceList(db, { code: 'RETAIL', priority: 10 });
+
+    const state = await reconcileDevicePriceList(db, devBearer([uuidv7()]), NOW);
+
+    expect(state.status).toBe('provisioned');
+    expect(state.priceListId).toBe(only);
+    expect(await readActivePriceListId(db)).toBe(only);
+    expect(blocksSales(state)).toBe(false);
+  });
+
   it('replaces a stored list the configuration no longer offers, and says so', async () => {
     const db = openTestDb();
     await provisionLocation(db);

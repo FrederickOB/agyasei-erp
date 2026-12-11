@@ -161,6 +161,8 @@ export const CAPABILITY = {
   adminDeviceEnrol: 'admin.device.enrol',
   /** Compose the tenant's own roles from the platform catalogue. */
   adminRole: 'admin.role.manage',
+  /** Add, rename and close locations. Tenant-wide (held at the root). */
+  adminLocation: 'admin.location.manage',
 } as const;
 
 export interface CapabilityGrant {

@@ -197,3 +197,53 @@ export const setDeviceScopeInput = z
   })
   .strict();
 export type SetDeviceScopeInput = z.input<typeof setDeviceScopeInput>;
+
+// ---- locations (onboarding proposal §3.4, PR D) ----------------------------
+
+/**
+ * The kinds a tenant creates. TRANSIT is never created directly: a stock-
+ * holding location gets its own paired TRANSIT node with it (04 §4.7.3).
+ */
+export const CREATABLE_LOCATION_KINDS = ['OUTLET', 'WAREHOUSE', 'GROUP'] as const;
+export type CreatableLocationKind = (typeof CREATABLE_LOCATION_KINDS)[number];
+
+/** Upper-case letters, digits and dashes; printed on receipts. */
+export const zLocationCode = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z0-9][A-Z0-9-]{0,15}$/, 'code is 1–16 letters, digits or dashes, e.g. KUMASI-2');
+const zLocationName = z.string().trim().min(1).max(80);
+
+export const createLocationInput = z
+  .object({
+    ...mutationEnvelope,
+    name: zLocationName,
+    code: zLocationCode,
+    kind: z.enum(CREATABLE_LOCATION_KINDS),
+    /** A GROUP node: the root, or a region the tenant made. */
+    parentId: zUuid,
+    /** The tenant's own vocabulary (Branch, Warehouse…). Optional. */
+    locationTypeId: zUuid.nullable().default(null),
+  })
+  .strict();
+export type CreateLocationInput = z.input<typeof createLocationInput>;
+
+export const updateLocationInput = z
+  .object({
+    ...mutationEnvelope,
+    locationId: zUuid,
+    name: zLocationName.optional(),
+    code: zLocationCode.optional(),
+    locationTypeId: zUuid.nullable().optional(),
+  })
+  .strict();
+export type UpdateLocationInput = z.input<typeof updateLocationInput>;
+
+export const deactivateLocationInput = z
+  .object({
+    ...mutationEnvelope,
+    locationId: zUuid,
+  })
+  .strict();
+export type DeactivateLocationInput = z.input<typeof deactivateLocationInput>;

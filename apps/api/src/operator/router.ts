@@ -16,6 +16,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { zLocationCode } from '@erp/contracts';
 import { InviteRefused, issueOwnerInvite } from '../identity/invite.js';
 import { zUuid } from '../wire.js';
 import { onboardingLink, provisionTenant } from './provision.js';
@@ -63,9 +64,15 @@ const provisionInput = z
       .object({
         label: z.string().trim().min(1).max(80),
         formFactor: z.enum(['tablet', 'phone', 'laptop']),
-        location: z.literal('head_office'),
+        location: z.enum(['head_office', 'first_outlet']),
+        firstOutletName: z.string().trim().min(1).max(80).optional(),
+        firstOutletCode: zLocationCode.optional(),
       })
-      .strict(),
+      .strict()
+      .refine((d) => d.location !== 'first_outlet' || d.firstOutletName !== undefined, {
+        message: 'name the first branch',
+        path: ['firstOutletName'],
+      }),
   })
   .strict();
 

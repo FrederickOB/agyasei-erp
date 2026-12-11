@@ -32,15 +32,16 @@
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { deterministicUuid, type HlcClock } from '@erp/db';
-import { applySequenceCounters, provisionPrincipal } from '@erp/db/seed';
+import { provisionPrincipal } from '@erp/db/seed';
 import type { AdminRunner, Queryable, TenantRunner } from '../db.js';
 import { recordIdentityEvent, serverWrite } from '../identity/audit.js';
 import { IDP_LINK_FAILED_MESSAGE, IdpLinkFailed, linkOrCreateIdentity } from '../identity/idp/link.js';
 import type { IdpAdminClient } from '../identity/idp/types.js';
 import { InviteRefused, issueOwnerInvite } from '../identity/invite.js';
 import type { JsonValue } from '../pipeline.js';
+import { createLocation } from '../locations.js';
 import { inTenantRegistry, loadRegistryRow, recordOperatorAct, type OperatorActor } from './registry.js';
-import { templateById } from './templates.js';
+import { templateById, templateServes } from './templates.js';
 
 export interface ProvisionInput {
   readonly idempotencyKey: string;
@@ -58,8 +59,17 @@ export interface ProvisionInput {
   readonly firstDevice: {
     readonly label: string;
     readonly formFactor: 'tablet' | 'phone' | 'laptop';
-    /** PR C: the head-office laptop (syncs nothing, 02 §2.5). `first_outlet` arrives with locations (PR D). */
-    readonly location: 'head_office';
+    /**
+     * `head_office`: the device is homed at the root — a laptop syncs nothing
+     * there (02 §2.5). `first_outlet`: the saga also creates the business's
+     * first branch under the root and homes the device at it, so the owner's
+     * first tablet can trade.
+     */
+    readonly location: 'head_office' | 'first_outlet';
+    /** Required for `first_outlet`. */
+    readonly firstOutletName?: string | undefined;
+    /** Printed on receipts; editable later. Defaults to MAIN. */
+    readonly firstOutletCode?: string | undefined;
   };
 }
 
@@ -139,7 +149,7 @@ export async function provisionTenant(
   if (!template) throw new TRPCError({ code: 'BAD_REQUEST', message: 'unknown template' });
   // A template's tax codes and chart are written against ONE jurisdiction
   // pack. Matching the two is a comparison of data, not a branch on a country.
-  if (template.jurisdictionCode !== input.jurisdictionCode) {
+  if (!templateServes(template, input.jurisdictionCode)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'that template is written for a different jurisdiction' });
   }
   if (!deps.idp) {
@@ -218,19 +228,39 @@ export async function provisionTenant(
     if (!done('template')) {
       const applied = await deps.runner.withTenant(tenantId, async (tx) => {
         const result = await template.apply(tx, tenantId);
-        const counters = await applySequenceCounters(tx, tenantId);
-        return { version: result.templateVersion, counters };
+        return { version: result.templateVersion };
       });
-      await checkpoint('template', { templateId: template.id, version: applied.version, sequenceCounters: applied.counters });
+      // No receipt counters here: there is no selling location yet. Each one
+      // gets its counter from the template's app.sequence_default row when it
+      // is created (../locations.ts).
+      await checkpoint('template', { templateId: template.id, version: applied.version });
     }
 
     // ---- 2b. network -------------------------------------------------------
     if (!done('network')) {
-      const rootId = await deps.runner.withTenant(tenantId, (tx) =>
-        createRootLocation(tx, deps.clock, { tenantId, name: input.legalName.trim(), timezone: input.timezone }),
-      );
-      await checkpoint('network', { rootLocationId: rootId });
+      const network = await deps.runner.withTenant(tenantId, async (tx) => {
+        const rootId = await createRootLocation(tx, deps.clock, { tenantId, name: input.legalName.trim(), timezone: input.timezone });
+        if (input.firstDevice.location !== 'first_outlet') return { rootLocationId: rootId, firstOutletId: null };
+        const outletId = firstOutletId(tenantId);
+        const exists = await tx.query(`select 1 from app.location where id = $1`, [outletId]);
+        if (exists.rows.length === 0) {
+          const writeId = await serverWrite(tx, deps.clock, { tenantId, op: 'onboarding.first_outlet' });
+          await createLocation(tx, deps.clock, {
+            tenantId,
+            id: outletId,
+            writeId,
+            code: (input.firstDevice.firstOutletCode ?? 'MAIN').trim().toUpperCase(),
+            name: (input.firstDevice.firstOutletName ?? '').trim(),
+            kind: 'OUTLET',
+            parentId: rootId,
+            locationTypeId: null,
+          });
+        }
+        return { rootLocationId: rootId, firstOutletId: outletId };
+      });
+      await checkpoint('network', network);
     }
+    const deviceLocationId = input.firstDevice.location === 'first_outlet' ? firstOutletId(tenantId) : null;
 
     // ---- 3. identity -------------------------------------------------------
     let subject = (state.steps?.identity?.['subject'] as string | undefined) ?? null;
@@ -294,7 +324,7 @@ export async function provisionTenant(
       return issueOwnerInvite(tx, deps.clock, {
         tenantId,
         userId: ownerId,
-        device: { label: input.firstDevice.label.trim(), formFactor: input.firstDevice.formFactor, locationId: null },
+        device: { label: input.firstDevice.label.trim(), formFactor: input.firstDevice.formFactor, locationId: deviceLocationId },
         issuedBy: { kind: 'operator', ref: `${actor.issuer}|${actor.subject}` },
       });
     });
@@ -335,6 +365,11 @@ export async function createRootLocation(
     [input.tenantId, id, writeId, clock.next(), input.name, input.timezone],
   );
   return id;
+}
+
+/** The first branch `first_outlet` creates: derived, so a resumed saga finds it. */
+export function firstOutletId(tenantId: string): string {
+  return deterministicUuid('erp:provision:first-outlet', tenantId);
 }
 
 export function onboardingLink(publicWebUrl: string, token: string): string {

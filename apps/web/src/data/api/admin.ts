@@ -8,7 +8,13 @@
  */
 import {
   assignRoleInput,
+  createLocationInput,
   createRoleInput,
+  deactivateLocationInput,
+  updateLocationInput,
+  type CreateLocationInput,
+  type DeactivateLocationInput,
+  type UpdateLocationInput,
   createUserInput,
   deleteRoleInput,
   endAssignmentInput,
@@ -50,6 +56,15 @@ export interface AdminLocation {
   readonly name: string;
   readonly kind: string;
   readonly parentId: string | null;
+  /** Absent from an API older than PR D: read as active. */
+  readonly isActive: boolean;
+  readonly locationTypeId: string | null;
+}
+
+export interface AdminLocationType {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
 }
 
 export interface AdminAssignment {
@@ -111,18 +126,31 @@ export interface IssuedCode {
   readonly expiresAt: string;
   /** Null on a replay: the plaintext existed once and was not stored. */
   readonly code: string | null;
+  /**
+   * The same code as a link (`…/#enrol=XXXX-XXXX`) for a QR code drawn on
+   * this device. Null on a replay, from an older API, or with no PUBLIC_WEB_URL.
+   */
+  readonly enrolUrl: string | null;
 }
 
 const mapLocations = (json: unknown): AdminLocation[] =>
-  asArray(json, 'admin.locations').map((v, i) => {
-    const r = asRecord(v, `admin.locations[${i}]`);
+  asArray(json, 'admin.locations.list').map((v, i) => {
+    const r = asRecord(v, `admin.locations.list[${i}]`);
     return {
       id: asString(r['id'], 'id'),
       code: asString(r['code'], 'code'),
       name: asString(r['name'], 'name'),
       kind: asString(r['kind'], 'kind'),
       parentId: asOptionalString(r['parentId'], 'parentId'),
+      isActive: r['isActive'] === undefined ? true : asBoolean(r['isActive'], 'isActive'),
+      locationTypeId: r['locationTypeId'] === undefined ? null : asOptionalString(r['locationTypeId'], 'locationTypeId'),
     };
+  });
+
+const mapLocationTypes = (json: unknown): AdminLocationType[] =>
+  asArray(json, 'admin.locations.types').map((v, i) => {
+    const r = asRecord(v, `admin.locations.types[${i}]`);
+    return { id: asString(r['id'], 'id'), code: asString(r['code'], 'code'), name: asString(r['name'], 'name') };
   });
 
 const mapUsers = (json: unknown): AdminUser[] =>
@@ -208,6 +236,7 @@ const mapIssued = (json: unknown): IssuedCode => {
     codeId: asString(r['codeId'], 'codeId'),
     expiresAt: asString(r['expiresAt'], 'expiresAt'),
     code: asOptionalString(r['code'], 'code'),
+    enrolUrl: r['enrolUrl'] === undefined ? null : asOptionalString(r['enrolUrl'], 'enrolUrl'),
   };
 };
 
@@ -217,7 +246,9 @@ const ack = (json: unknown): true => {
 };
 
 export const fetchAdminLocations = (o: ApiCallOptions = {}): Promise<ApiResult<AdminLocation[]>> =>
-  apiQuery('admin.locations', undefined, mapLocations, o);
+  apiQuery('admin.locations.list', undefined, mapLocations, o);
+export const fetchLocationTypes = (o: ApiCallOptions = {}): Promise<ApiResult<AdminLocationType[]>> =>
+  apiQuery('admin.locations.types', undefined, mapLocationTypes, o);
 export const fetchAdminUsers = (o: ApiCallOptions = {}): Promise<ApiResult<AdminUser[]>> =>
   apiQuery('admin.users.list', undefined, mapUsers, o);
 export const fetchAdminRoles = (o: ApiCallOptions = {}): Promise<ApiResult<AdminRole[]>> =>
@@ -243,6 +274,10 @@ export const deleteRole = (i: DeleteRoleInput, o: ApiCallOptions = {}) => mutate
 export const revokeDevice = (i: RevokeDeviceInput, o: ApiCallOptions = {}) => mutate(revokeDeviceInput, 'admin.devices.revoke', i, o);
 export const setDeviceStatus = (i: SetDeviceStatusInput, o: ApiCallOptions = {}) => mutate(setDeviceStatusInput, 'admin.devices.setStatus', i, o);
 export const setDeviceScope = (i: SetDeviceScopeInput, o: ApiCallOptions = {}) => mutate(setDeviceScopeInput, 'admin.devices.setScope', i, o);
+export const createLocation = (i: CreateLocationInput, o: ApiCallOptions = {}) => mutate(createLocationInput, 'admin.locations.create', i, o);
+export const updateLocation = (i: UpdateLocationInput, o: ApiCallOptions = {}) => mutate(updateLocationInput, 'admin.locations.update', i, o);
+export const deactivateLocation = (i: DeactivateLocationInput, o: ApiCallOptions = {}) =>
+  mutate(deactivateLocationInput, 'admin.locations.deactivate', i, o);
 
 export function issueEnrolmentCode(i: IssueEnrolmentCodeInput, o: ApiCallOptions = {}): Promise<ApiResult<IssuedCode>> {
   const bad = guard(issueEnrolmentCodeInput, 'admin.devices.issueCode', i);

@@ -38,7 +38,10 @@ import {
 } from '@erp/db';
 import {
   assignRoleInput,
+  createLocationInput,
   createRoleInput,
+  deactivateLocationInput,
+  updateLocationInput,
   createUserInput,
   deleteRoleInput,
   endAssignmentInput,
@@ -52,6 +55,7 @@ import {
   updateUserInput,
 } from '@erp/contracts';
 import type { Queryable } from '../db.js';
+import { createLocation, deactivationBlocker } from '../locations.js';
 import { recordIdentityEvent } from '../identity/audit.js';
 import { IdpLinkFailed, linkOrCreateIdentity } from '../identity/idp/link.js';
 import { issueStaffInvite } from '../identity/invite.js';
@@ -68,6 +72,12 @@ import { router, tenantProcedure, type ApiDeps, type Context } from '../trpc.js'
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** `${PUBLIC_WEB_URL}/#enrol=XXXX-XXXX` — read by the PWA's enrol screen. */
+export function enrolLink(publicWebUrl: string, displayCode: string): string {
+  const base = publicWebUrl.endsWith('/') ? publicWebUrl.slice(0, -1) : publicWebUrl;
+  return `${base}/#enrol=${encodeURIComponent(displayCode)}`;
+}
 
 function forbid(prefix: string, message: string): never {
   throw new TRPCError({ code: 'FORBIDDEN', message: `${prefix}: ${message}` });
@@ -253,6 +263,7 @@ function requireSomeAdmin(state: PermissionState): void {
     'admin.device.enrol',
     'admin.device.revoke',
     'admin.device.scope.manage',
+    'admin.location.manage',
   ].some((c) => state.holdsAnywhere(c));
   if (!any) forbid(DENY.notHeld, 'no administration capability is held');
 }
@@ -267,7 +278,7 @@ function requireSomeAdmin(state: PermissionState): void {
  * handed to the handler — which then asks for the exact capability it needs,
  * at the exact node it needs it, synchronously against that snapshot.
  */
-const adminProcedure = tenantProcedure.use(async ({ ctx, next }) => {
+export const adminProcedure = tenantProcedure.use(async ({ ctx, next }) => {
   const state = await permissionState({ ...ctx, identity: ctx.identity! });
   requireSomeAdmin(state);
   return next({ ctx: { ...ctx, identity: ctx.identity!, permissions: state } });
@@ -303,15 +314,206 @@ export const adminRouter = router({
     });
   }),
 
-  /** The tenant's location tree, for scope pickers. */
-  locations: adminProcedure.query(async ({ ctx }) => {
-    return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
-      const r = await tx.query<{ id: string; code: string; name: string; kind: string; parent_id: string | null }>(
-        `select id, code, name, kind, parent_id from app.location
-          where deleted_at is null order by code`,
+  // ======================================================================
+  // Locations (onboarding proposal §3.4, PR D)
+  // ======================================================================
+
+  locations: router({
+    /** The tenant's location tree, for scope pickers and the Locations screen. */
+    list: adminProcedure.query(async ({ ctx }) => {
+      return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        const r = await tx.query<{
+          id: string;
+          code: string;
+          name: string;
+          kind: string;
+          parent_id: string | null;
+          is_active: boolean;
+          location_type_id: string | null;
+          timezone: string;
+        }>(
+          `select id, code, name, kind, parent_id, is_active, location_type_id, timezone
+             from app.location where deleted_at is null order by code`,
+        );
+        return r.rows.map((l) => ({
+          id: l.id,
+          code: l.code,
+          name: l.name,
+          kind: l.kind,
+          parentId: l.parent_id,
+          isActive: l.is_active,
+          locationTypeId: l.location_type_id,
+          timezone: l.timezone,
+        }));
+      });
+    }),
+
+    /** The tenant's own words for its kinds of place (Branch, Warehouse…). */
+    types: adminProcedure.query(async ({ ctx }) => {
+      return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        const r = await tx.query<{ id: string; code: string; name: string }>(
+          `select id, code, name from app.location_type where deleted_at is null order by name`,
+        );
+        return r.rows;
+      });
+    }),
+
+    /**
+     * Add a branch, warehouse or region. Tenant-wide `admin.location.manage`:
+     * a new node changes what every device under its parent syncs, so it is
+     * not a local act.
+     */
+    create: adminProcedure.input(createLocationInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.location.manage');
+      const result = await runIdempotent<JsonValue>(
+        pipelineDeps(ctx),
+        ctx.identity,
+        envelope('admin.location.create', input),
+        input,
+        async () => {
+          const id = deterministicUuid(input.idempotencyKey, 'location');
+          return {
+            response: { locationId: id },
+            apply: async (atx) => {
+              const created = await createLocation(atx, ctx.deps.clock, {
+                tenantId: ctx.identity.tenantId,
+                id,
+                writeId: input.idempotencyKey,
+                code: input.code,
+                name: input.name,
+                kind: input.kind,
+                parentId: input.parentId,
+                locationTypeId: input.locationTypeId,
+              });
+              await audit(ctx, atx, input.idempotencyKey, {
+                action: 'location.create',
+                permissionUsed: 'admin.location.manage',
+                subjectTable: 'location',
+                subjectId: id,
+                after: {
+                  code: input.code,
+                  name: input.name,
+                  kind: input.kind,
+                  parentId: input.parentId,
+                  transitId: created.transitId,
+                  sequenceKeys: [...created.sequenceKeys],
+                },
+              });
+            },
+          };
+        },
       );
-      return r.rows.map((l) => ({ id: l.id, code: l.code, name: l.name, kind: l.kind, parentId: l.parent_id }));
-    });
+      const response = result.response as { locationId: string };
+      return { locationId: response.locationId };
+    }),
+
+    /** Rename, recode or retype a location. Its place in the tree is unchanged. */
+    update: adminProcedure.input(updateLocationInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.location.manage');
+      await runIdempotent<JsonValue>(pipelineDeps(ctx), ctx.identity, envelope('admin.location.update', input), input, async (tx) => {
+        const found = await tx.query<{ code: string; name: string; kind: string; location_type_id: string | null }>(
+          `select code, name, kind, location_type_id from app.location where id = $1 and deleted_at is null`,
+          [input.locationId],
+        );
+        const before = found.rows[0];
+        if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such location' });
+        if (before.kind === 'TRANSIT') {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'a transit node follows its location — edit the location instead' });
+        }
+        if (input.locationTypeId !== undefined && input.locationTypeId !== null) {
+          if (before.kind === 'GROUP') throw new TRPCError({ code: 'BAD_REQUEST', message: 'a group has no location type' });
+          const t = await tx.query(`select 1 from app.location_type where id = $1 and deleted_at is null`, [input.locationTypeId]);
+          if (t.rows.length === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such location type' });
+        }
+        if (input.code !== undefined && input.code !== before.code) {
+          // The transit node's code follows (TRA-<code>), so both must be free
+          // of every location but this one and its own transit node.
+          const clash = await tx.query(
+            `select 1 from app.location
+              where code in ($1, 'TRA-' || $1) and id <> $2
+                and not (kind = 'TRANSIT' and parent_id = $2) and deleted_at is null`,
+            [input.code, input.locationId],
+          );
+          if (clash.rows.length > 0) throw new TRPCError({ code: 'CONFLICT', message: `the code ${input.code} is already used by another location` });
+        }
+        const after = {
+          code: input.code ?? before.code,
+          name: input.name ?? before.name,
+          locationTypeId: input.locationTypeId === undefined ? before.location_type_id : input.locationTypeId,
+        };
+        return {
+          response: { locationId: input.locationId },
+          apply: async (atx) => {
+            await atx.query(
+              `update app.location
+                  set code = $2, name = $3, location_type_id = $4, write_id = $5, hlc = $6, updated_at = transaction_timestamp()
+                where id = $1`,
+              [input.locationId, after.code, after.name, after.locationTypeId, input.idempotencyKey, ctx.deps.clock.next()],
+            );
+            // Its transit node keeps its name and code in step (createLocation's shape).
+            await atx.query(
+              `update app.location
+                  set code = 'TRA-' || $2, name = $3 || ' — in transit', write_id = $4, hlc = $5, updated_at = transaction_timestamp()
+                where parent_id = $1 and kind = 'TRANSIT' and deleted_at is null`,
+              [input.locationId, after.code, after.name, input.idempotencyKey, ctx.deps.clock.next()],
+            );
+            await audit(ctx, atx, input.idempotencyKey, {
+              action: 'location.update',
+              permissionUsed: 'admin.location.manage',
+              subjectTable: 'location',
+              subjectId: input.locationId,
+              before: { code: before.code, name: before.name, locationTypeId: before.location_type_id },
+              after,
+            });
+          },
+        };
+      });
+      return { locationId: input.locationId };
+    }),
+
+    /**
+     * Stop using a location. Refused while stock is on hand there, a till is
+     * open there, or active locations sit under it. Its history stays; its
+     * transit node is deactivated with it.
+     */
+    deactivate: adminProcedure.input(deactivateLocationInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.location.manage');
+      await runIdempotent<JsonValue>(pipelineDeps(ctx), ctx.identity, envelope('admin.location.deactivate', input), input, async (tx) => {
+        const found = await tx.query<{ kind: string; is_active: boolean }>(
+          `select kind, is_active from app.location where id = $1 and deleted_at is null`,
+          [input.locationId],
+        );
+        const loc = found.rows[0];
+        if (!loc) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such location' });
+        if (loc.kind === 'TRANSIT') {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'a transit node follows its location — deactivate the location instead' });
+        }
+        const blocker = await deactivationBlocker(tx, input.locationId);
+        if (blocker !== null) {
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `This location cannot be deactivated: ${blocker}.` });
+        }
+        return {
+          response: { locationId: input.locationId },
+          apply: async (atx) => {
+            await atx.query(
+              `update app.location
+                  set is_active = false, write_id = $2, hlc = $3, updated_at = transaction_timestamp()
+                where (id = $1 or (parent_id = $1 and kind = 'TRANSIT')) and is_active`,
+              [input.locationId, input.idempotencyKey, ctx.deps.clock.next()],
+            );
+            await audit(ctx, atx, input.idempotencyKey, {
+              action: 'location.deactivate',
+              permissionUsed: 'admin.location.manage',
+              subjectTable: 'location',
+              subjectId: input.locationId,
+              before: { isActive: loc.is_active },
+              after: { isActive: false },
+            });
+          },
+        };
+      });
+      return { locationId: input.locationId };
+    }),
   }),
 
   // ======================================================================
@@ -1121,11 +1323,19 @@ export const adminRouter = router({
         },
       );
       const response = result.response as { codeId: string; expiresAt: string };
+      const shown = result.replayed ? null : displayEnrolmentCode(code);
       return {
         codeId: response.codeId,
         expiresAt: response.expiresAt,
         /** Null on a replay: the plaintext existed once and was not stored. */
-        code: result.replayed ? null : displayEnrolmentCode(code),
+        code: shown,
+        /**
+         * The same code as a link the screen turns into a QR code locally.
+         * In the FRAGMENT, which a browser never sends: the static host that
+         * serves the app never sees the code in its access log. Null on a
+         * replay, and when this server has no PUBLIC_WEB_URL.
+         */
+        enrolUrl: shown !== null && ctx.deps.publicWebUrl ? enrolLink(ctx.deps.publicWebUrl, shown) : null,
       };
     }),
 

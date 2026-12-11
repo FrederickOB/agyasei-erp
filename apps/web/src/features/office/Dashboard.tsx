@@ -61,6 +61,7 @@ import { withheldSentence } from '../reports/withheld';
 import { conflictTitle, entityLabel, escalationLabel } from '../review/labels';
 import type { DestinationId } from '../shell/destinations';
 import { FetchedAt, ServerPending, ServerUnavailable, type PendingShape } from '../shell/ServerAnswer';
+import { SetupChecklist } from './SetupChecklist';
 import { averageBasket, byWeek, byWeekday, changeBp, formatChangeBp, shiftYmd, shortDay, topN } from './aggregate';
 
 export interface DashboardProps {
@@ -950,6 +951,7 @@ export function Dashboard({ db, permissions, apiOptions, onOpen }: DashboardProp
   }
   return (
     <div className="dashboard">
+      <SetupChecklist permissions={permissions} apiOptions={options} onOpen={onOpen} />
       <Body from={range.from} to={range.to} apiOptions={options} permissions={permissions} onOpen={onOpen} />
     </div>
   );

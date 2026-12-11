@@ -342,6 +342,52 @@ describe('tenants.provision', () => {
     expect(reissue.code).toBe('PRECONDITION_FAILED');
   });
 
+  it('the generic template with a first branch: no catalogue, a numbered branch, and the owner’s first device homed there', async () => {
+    const s = await operatorSession();
+    const input = provisionInput({
+      templateId: 'general-distribution',
+      firstDevice: { label: 'Front counter', formFactor: 'tablet', location: 'first_outlet', firstOutletName: 'High Street', firstOutletCode: 'hs' },
+    });
+    const r = await op(s, 'mutation', 'tenants.provision', input);
+    expect(r.status).toBe(200);
+    const out = r.data as unknown as { tenantId: string; onboardingLink: string };
+    const shape = await rig.h.db.withTenant(out.tenantId, async (tx) => ({
+      products: (await tx.query(`select 1 from app.product`)).rows.length,
+      outlet: (
+        await tx.query<{ id: string; code: string; name: string }>(`select id, code, name from app.location where kind = 'OUTLET'`)
+      ).rows,
+      counters: (await tx.query(`select 1 from app.sequence_counter where sequence_key = 'RECEIPT'`)).rows.length,
+      inviteLocation: (
+        await tx.query<{ device_location_id: string | null }>(
+          `select device_location_id from app.account_invite where purpose = 'tenant_owner'`,
+        )
+      ).rows[0]!.device_location_id,
+    }));
+    expect(shape.products).toBe(0);
+    expect(shape.outlet).toEqual([{ id: expect.any(String), code: 'HS', name: 'High Street' }]);
+    expect(shape.counters).toBe(1);
+    expect(shape.inviteLocation).toBe(shape.outlet[0]!.id);
+
+    // The link enrols a tablet AT the branch: its scope is the branch, so it syncs it.
+    const enrolled = await enrolByLink(out.onboardingLink);
+    expect(enrolled.status).toBe(200);
+    const scope = await rig.h.db.withTenant(out.tenantId, async (tx) =>
+      (await tx.query<{ location_id: string }>(`select location_id from app.device_location_scope where deleted_at is null`)).rows,
+    );
+    expect(scope).toEqual([{ location_id: shape.outlet[0]!.id }]);
+  });
+
+  it('first_outlet without a name is refused before anything is written', async () => {
+    const s = await operatorSession();
+    const input = provisionInput({ firstDevice: { label: 'T', formFactor: 'tablet', location: 'first_outlet' } });
+    const r = await op(s, 'mutation', 'tenants.provision', input);
+    expect(r.code).toBe('BAD_REQUEST');
+    const rows = await rig.h.db.asAdmin(async (tx) =>
+      (await tx.query(`select 1 from platform.tenant where slug = $1`, [input.slug])).rows.length,
+    );
+    expect(rows).toBe(0);
+  });
+
   it('an IdP failure stops at a checkpoint; the SAME key resumes from it', async () => {
     const s = await operatorSession();
     const input = provisionInput();

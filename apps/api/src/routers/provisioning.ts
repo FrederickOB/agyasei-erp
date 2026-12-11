@@ -12,9 +12,12 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { uuidv7 } from '@erp/db';
-import { TEMPLATE_ID, applySequenceCounters, applyTemplate, applyTenant1Locations } from '@erp/db/seed';
+import { applySequenceCounters } from '@erp/db/seed';
+import type { Queryable } from '../db.js';
 import { activateTenantTx, activationReadiness, inTenantRegistry, loadRegistryRow } from '../operator/registry.js';
-import { operatorProcedure, router, tenantProcedure } from '../trpc.js';
+import { permissionState } from '../permissions.js';
+import { TEMPLATE_IDS, templateById } from '../operator/templates.js';
+import { operatorProcedure, router, tenantProcedure, type Context } from '../trpc.js';
 import { zUuid } from '../wire.js';
 
 const createTenantInput = z
@@ -32,11 +35,49 @@ const createTenantInput = z
 
 const applyTemplateInput = z
   .object({
-    template: z.literal(TEMPLATE_ID),
+    template: z.enum(TEMPLATE_IDS),
     /** Tenant #1's 25-outlet network — ONBOARDING INPUT, not template data. */
     includePilotLocations: z.boolean().default(false),
   })
   .strict();
+
+// ---------------------------------------------------------------------------
+// Who may apply a template to their own tenant
+// ---------------------------------------------------------------------------
+
+/**
+ * Templates create roles, a location network and receipt counters, so once a
+ * tenant has any role, (re-)applying one needs the authority to make those
+ * things yourself: `admin.role.manage` AND `admin.location.manage`, both held
+ * tenant-wide (at the root). Before PR D any signed-in user could call this,
+ * so a counter user could add tenant #1's 25-location pilot network to their
+ * own company with `includePilotLocations`.
+ *
+ * The one exception is the BOOTSTRAP EDGE: a tenant that has never had a role
+ * has nothing anyone could hold, so the template that creates its roles is
+ * applied ungated. Nothing can be escalated into there. Production never
+ * reaches it — `tenants.provision` and `poc:setup` apply templates directly —
+ * and the apply transaction re-checks, so a race cannot ride the exception
+ * once roles exist.
+ */
+const TEMPLATE_AUTHORITY = ['admin.role.manage', 'admin.location.manage'] as const;
+
+const hasEverHadARole = async (tx: Queryable): Promise<boolean> =>
+  (await tx.query(`select 1 from app.role limit 1`)).rows.length > 0;
+
+/** Returns true when the bootstrap edge was taken (the caller must re-check in its transaction). */
+async function requireTemplateAuthority(ctx: Context & { identity: NonNullable<Context['identity']> }): Promise<boolean> {
+  const tenantId = ctx.identity.tenantId;
+  const bootstrap = !(await ctx.deps.runner.withTenant(tenantId, hasEverHadARole));
+  if (bootstrap) return true;
+  const state = await permissionState(ctx);
+  for (const code of TEMPLATE_AUTHORITY) state.requireTenantWide(code);
+  return false;
+}
+
+const bootstrapClosed = (): never => {
+  throw new TRPCError({ code: 'FORBIDDEN', message: 'this company has roles now; ask an administrator to apply the template' });
+};
 
 export const provisioningRouter = router({
   createTenant: operatorProcedure.input(createTenantInput).mutation(async ({ ctx, input }) => {
@@ -142,20 +183,25 @@ export const provisioningRouter = router({
    */
   applyTemplate: tenantProcedure.input(applyTemplateInput).mutation(async ({ ctx, input }) => {
     const tenantId = ctx.identity.tenantId;
+    const bootstrap = await requireTemplateAuthority(ctx);
     return ctx.deps.runner.withTenant(tenantId, async (tx) => {
-      const result = await applyTemplate(tx, tenantId);
-      if (input.includePilotLocations) {
-        await applyTenant1Locations(tx, tenantId);
+      if (bootstrap && (await hasEverHadARole(tx))) bootstrapClosed();
+      const template = templateById(input.template);
+      if (!template) throw new TRPCError({ code: 'BAD_REQUEST', message: 'unknown template' });
+      if (input.includePilotLocations && !template.applyPilotLocations) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'that template ships no pilot location network' });
       }
+      const result = await template.apply(tx, tenantId);
+      if (input.includePilotLocations) await template.applyPilotLocations?.(tx, tenantId);
       // Receipt-number counters need locations to exist, so they are seeded
       // last (03 §3.7.5). Additive and idempotent: a location created later
       // gets its counter from ensureSequenceCounters below, and a counter the
       // tenant has since edited is never overwritten.
       const sequenceCounters = await applySequenceCounters(tx, tenantId);
       return {
-        templateId: result.templateId,
+        templateId: template.id,
         templateVersion: result.templateVersion,
-        founderPendingCount: result.founderPending.length,
+        founderPendingCount: result.founderPendingCount,
         sequenceCounters,
       };
     });
@@ -170,6 +216,9 @@ export const provisioningRouter = router({
    */
   ensureSequenceCounters: tenantProcedure.mutation(async ({ ctx }) => {
     const tenantId = ctx.identity.tenantId;
+    // Counters belong to locations: the same authority that adds one.
+    const state = await permissionState(ctx);
+    state.requireTenantWide('admin.location.manage');
     const locations = await ctx.deps.runner.withTenant(tenantId, (tx) =>
       applySequenceCounters(tx, tenantId),
     );

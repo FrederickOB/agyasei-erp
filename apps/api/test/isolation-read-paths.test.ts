@@ -558,11 +558,49 @@ const probes: Record<string, () => Promise<void>> = {
     clean.assertClean('admin.roles.list', own);
     await bHolds('B roles', `select count(*)::text as v from app.role where tenant_id = $1`);
   },
-  'admin.locations': async () => {
-    const own = await A.owner.admin.locations();
+  'admin.locations.list': async () => {
+    const own = await A.owner.admin.locations.list();
     expect(JSON.stringify(own)).toContain(A.outletId);
-    clean.assertClean('admin.locations', own);
+    clean.assertClean('admin.locations.list', own);
     await bHolds('B locations', `select count(*)::text as v from app.location where tenant_id = $1`);
+    exactly(
+      'admin.locations.list count',
+      own.length,
+      await admin(`select count(*)::text as v from app.location where tenant_id = $1 and deleted_at is null`, [A.tenantId]),
+    );
+  },
+  'admin.locations.types': async () => {
+    const own = await A.owner.admin.locations.types();
+    await bHolds('B location types', `select count(*)::text as v from app.location_type where tenant_id = $1`);
+    exactly(
+      'admin.locations.types count',
+      own.length,
+      await admin(`select count(*)::text as v from app.location_type where tenant_id = $1 and deleted_at is null`, [A.tenantId]),
+    );
+    expect(own.length).toBeGreaterThan(0);
+    clean.assertClean('admin.locations.types', own);
+  },
+  // Counts only — so the probe compares every count with A's own, read with
+  // an explicit tenant predicate. Under rls-off each one would include B's.
+  'setup.checklist': async () => {
+    await bHolds('B products', `select count(*)::text as v from app.product where tenant_id = $1`);
+    await bHolds('B devices', `select count(*)::text as v from app.device where tenant_id = $1`);
+    const own = await A.owner.setup.checklist();
+    clean.assertClean('setup.checklist', own);
+    const q = (sql: string) => admin(sql, [A.tenantId]);
+    exactly('setup.checklist outlets', own.steps.locations.outlets,
+      await q(`select count(*)::text as v from app.location where tenant_id = $1 and kind = 'OUTLET' and is_active and deleted_at is null`));
+    exactly('setup.checklist products', own.steps.catalogue.products,
+      await q(`select count(*)::text as v from app.product where tenant_id = $1 and deleted_at is null`));
+    exactly('setup.checklist people', own.steps.staffAndDevices.people,
+      await q(`select count(*)::text as v from app.user_account where tenant_id = $1 and status = 'ACTIVE' and deleted_at is null`));
+    exactly('setup.checklist devices', own.steps.staffAndDevices.devices,
+      await q(`select count(*)::text as v from app.device where tenant_id = $1 and status = 'active' and deleted_at is null`));
+    exactly('setup.checklist accounts', own.steps.books.postableAccounts,
+      await q(`select count(*)::text as v from app.gl_account where tenant_id = $1 and is_active and is_postable`));
+    expect(own.steps.catalogue.products).toBeGreaterThan(0);
+    expect(own.steps.staffAndDevices.devices).toBeGreaterThan(0);
+    expect(own.steps.books.postableAccounts).toBeGreaterThan(0);
   },
   'admin.devices.list': async () => {
     const own = await A.owner.admin.devices.list();
@@ -665,7 +703,9 @@ describe('every query procedure: tenant A sees none of tenant B, at every read p
   it('[isolation:catalogue.list] the whole catalogue, paged, is exactly A’s products', () => probes['catalogue.list']!());
   it('[isolation:admin.users.list] A’s people only; none of B’s users', () => probes['admin.users.list']!());
   it('[isolation:admin.roles.list] A’s roles only', () => probes['admin.roles.list']!());
-  it('[isolation:admin.locations] A’s tree only', () => probes['admin.locations']!());
+  it('[isolation:admin.locations.list] A’s tree only, every node of it', () => probes['admin.locations.list']!());
+  it('[isolation:admin.locations.types] A’s location vocabulary only', () => probes['admin.locations.types']!());
+  it('[isolation:setup.checklist] every count is exactly A’s', () => probes['setup.checklist']!());
   it('[isolation:admin.devices.list] A’s device listed; B’s enrolled device absent', () => probes['admin.devices.list']!());
   it('[isolation:admin.devices.codes] A’s code listed; B’s outstanding code absent', () => probes['admin.devices.codes']!());
   it('[isolation:admin.catalogue] the platform catalogue carries nothing of B’s', () => probes['admin.catalogue']!());
@@ -865,7 +905,9 @@ const DECISIVE_MUTATION: Record<string, Decisive> = {
   'review.get': 'rls-off',
   'admin.users.list': 'rls-off',
   'admin.roles.list': 'rls-off',
-  'admin.locations': 'rls-off',
+  'admin.locations.list': 'rls-off',
+  'admin.locations.types': 'rls-off',
+  'setup.checklist': 'rls-off',
   'admin.devices.list': 'rls-off',
   'admin.devices.codes': 'held-by-app-predicate',
   'admin.catalogue': 'held-by-app-predicate',

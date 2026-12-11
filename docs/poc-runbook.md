@@ -325,7 +325,15 @@ Traders Ltd_, gets its own founder and code.
 nowhere instead: it syncs nothing and works online, like a back-office laptop.
 
 Then, in the app, as that administrator: **Devices** → issue codes for each tablet (pick its
-outlet); **People** → add staff, linked to their Zitadel user IDs; load opening stock; trade.
+outlet; the new tablet can scan the QR code instead of typing); **People** → add staff, linked to
+their Zitadel user IDs; load opening stock; trade. **Locations** adds a branch, and the office home
+page's **Getting set up** card shows what is still open.
+
+- **Companies created before onboarding PR D** (migration `0037`) have no receipt-number default,
+so a branch added from **Locations** gets no counter and cannot number a receipt (the checklist
+names it). Run `pnpm poc:setup` once more after deploying: it re-applies the template, which only
+adds what is missing — the default included — and changes nothing that exists. A company that
+already has a device is reported as "already onboarded", which is expected.
 
 ### 8a. The new onboarding flow — drill it by 20 December 2026 (decision D2)
 
@@ -335,7 +343,10 @@ on a **second** demo company:
 1. Do production-runbook §1.9 steps 1–2 against the POC: the operator client at Zitadel, and the
    four operator variables as Fly secrets. `PUBLIC_WEB_URL` is already in `poc-api.toml`.
 2. Until the console ships (PR E), call `tenants.provision` with the operator token. Use a real
-   mailbox you control as the owner's email, and `timezone: "Africa/Accra"`.
+   mailbox you control as the owner's email, and `timezone: "Africa/Accra"`. To drill the generic
+   template and a first branch too: `templateId: "general-distribution"` and
+   `firstDevice: { …, location: "first_outlet", firstOutletName: "Main Store" }` — the device is
+   then homed at that branch in step 4 instead of head office.
 3. Open the invitation email from Zitadel: set a password and add an authenticator app.
 4. On a laptop that is **not** enrolled, open the onboarding link → **Set up this device** →
    **Sign in** → choose a PIN. The device is the company's first, homed at head office.

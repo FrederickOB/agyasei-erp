@@ -629,7 +629,7 @@ describe('two tenants — every new read path', () => {
     const bRoles = await callerB.admin.roles.list();
     expect(bRoles.filter((r) => aRoles.some((a) => a.id === r.id))).toEqual([]);
 
-    const bLocations = await callerB.admin.locations();
+    const bLocations = await callerB.admin.locations.list();
     expect(bLocations.some((l) => l.id === outletA)).toBe(false);
     expect(bLocations.some((l) => l.id === outletB)).toBe(true);
   });

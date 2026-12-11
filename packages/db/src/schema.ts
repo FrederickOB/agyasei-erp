@@ -603,6 +603,24 @@ export const sequenceCounter = tenantTable(
   ],
 );
 
+/**
+ * A tenant's numbering format per sequence key (0037), copied into a new
+ * selling location's counter. Seeded by a template, owned by the tenant;
+ * never a platform default. Server-only.
+ */
+export const sequenceDefault = tenantTable(
+  'sequence_default',
+  {
+    sequenceKey: text('sequence_key').notNull(),
+    blockSize: integer('block_size').notNull(),
+    numberFormat: text('number_format').notNull(),
+    numberPrefix: text('number_prefix').notNull(),
+    originTemplateId: text('origin_template_id'),
+    originRef: text('origin_ref'),
+  },
+  (t) => [uniqueIndex('sequence_default_uq').on(t.tenantId, t.sequenceKey)],
+);
+
 /** One allocated range held by one device. */
 export const sequenceBlock = tenantTable(
   'sequence_block',

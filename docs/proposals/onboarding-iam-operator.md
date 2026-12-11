@@ -379,8 +379,10 @@ one is the qualified practitioner's act (§2.8).
 >   - **`network`** is new: the root GROUP location, named for the business, in an operator-entered
 >     IANA `timezone` (a new required input, since a jurisdiction can span zones). The owner's role
 >     is held at the root. Before this, only tenant #1's outlet tree created a root.
->   - `firstDevice.location` is `'head_office'` only. `'first_outlet'` arrives with the locations
->     API (PR D).
+>   - `firstDevice.location` is `'head_office'` or, since PR D, `'first_outlet'` with
+>     `firstOutletName` and `firstOutletCode` (default `MAIN`). The branch is created by the same
+>     `createLocation` the locations API uses, with a deterministic id, so a resumed provision
+>     makes it once; the owner's first device is enrolled at it.
 >   - The owner's email is required.
 >   - `leadId` arrives with leads (PR F).
 > - **`tenants.list`** takes `{ status?, q? }`, capped at 500 rows. The jurisdiction filter and
@@ -401,6 +403,51 @@ one is the qualified practitioner's act (§2.8).
 | `admin.locations.update` / `deactivate` | New. Refuses to deactivate a location that has stock or an open cash session |
 | `admin.devices.issueCode` | Adds `enrolUrl` (`/?enrol=XXXX-XXXX`), which the PWA turns into a QR code locally, with no network call |
 | `setup.checklist` | New, read-only. Status of six steps: locations, catalogue, opening stock, staff and devices, receipt header, go-live readiness |
+
+> **As built in PR D.**
+>
+> - **Migration `0037`, `app.sequence_default`.** A new location had nowhere to copy its receipt
+>   format from: counters were written per outlet by the template and nothing else. The tenant now
+>   owns one default per sequence key (`RECEIPT`: `{location_code}-{prefix}-{n:06d}`, prefix `RCT`,
+>   blocks of 500), seeded by both templates. `createLocation` copies each default to a new
+>   selling location. A tenant with no default gets a location with no counter, and the checklist
+>   names it — the POS already refuses to number a receipt with no counter.
+> - **Migration `0038`, incremental location closure.** 0005's trigger rebuilt the whole closure on
+>   every insert, which on a live tenant re-ran the credit and device sync projections once per
+>   closure row: about a minute per new branch in the test database with three devices enrolled.
+>   Inserts now add only the new node's rows; updates rebuild only when a node moved or was
+>   soft-deleted. A test pins that the incremental rows equal a full rebuild's.
+> - **`admin.locations`** is a router: `list` (adds `isActive`, `locationTypeId`, `timezone`),
+>   `types`, `create`, `update`, `deactivate`. All writes need `admin.location.manage` at the root.
+>   `create` takes an optional `locationTypeId` and refuses a parent that is not an active GROUP,
+>   and a code that is taken — including as another location's `TRA-` transit code. `update` keeps
+>   the transit node's code and name in step. `deactivate` refuses the root, a location with active
+>   children, stock on hand (transit included) or an open till; it closes the transit node with it.
+>   The sync projections follow through the existing triggers, in the same transaction.
+> - **`enrolUrl` uses the fragment**, `/#enrol=XXXX-XXXX`, not `/?enrol=`: a fragment never reaches
+>   the static host, so the code is never in its logs. The PWA reads it once, strips it, and only
+>   prefills the enrol screen. The QR code is drawn on the device (`uqr`, MIT, no dependencies).
+> - **`setup.checklist` has seven steps.** "Receipt header" became **receipt numbering**: a
+>   receipt's header is the location and legal name, which cannot be missing, while an outlet with
+>   no counter cannot trade. **Books** is added: the generic template ships no chart of accounts,
+>   so the step stays open and says sales are recorded and wait as posting exceptions until an
+>   accountant-reviewed chart is installed (§2.8). It blocks the ledger, not trading, so activation
+>   still gates only on confirmed tax rates.
+> - **The generic template** (`general-distribution`) seeds units, two location types, movement
+>   reasons, one tax-inclusive RETAIL list in the jurisdiction's currency, tenders, four roles and
+>   the receipt default. No catalogue, chart of accounts or tax codes, so it serves any
+>   jurisdiction; `tenants.provision` and `applyTemplate` refuse pilot locations for it.
+> - **`provisioning.applyTemplate` and `ensureSequenceCounters` are gated.** Before PR D any
+>   signed-in user could call them, so a counter user could add the 25-location pilot network to
+>   their own company. Applying a template now needs `admin.role.manage` and
+>   `admin.location.manage` tenant-wide; ensuring counters needs `admin.location.manage`. The one
+>   exception is a tenant that has never had a role (the bootstrap edge, which only the test
+>   harness reaches); the apply transaction re-checks it. `applySequenceCounters` now skips any
+>   outlet that already has a receipt counter, so a re-apply no longer fails on a branch added
+>   through `admin.locations.create`.
+> - **Price-list auto-select was already built** (`reconcileDevicePriceList` binds the
+>   best-ranked list a device is offered). PR D adds the single-list test that a new business's
+>   only list is bound with no one asked.
 
 `provisioning.applyTemplate` changes from `z.literal(...)` to `z.enum(TEMPLATE_IDS)`. Templates
 are listed in a registry and are only ever seed data (§2.9). Any check of the form "is this
@@ -456,15 +503,15 @@ sites) and the POC and production runbooks.
 | **A** | IdP adapter with Zitadel and fake implementations; `admin.users.create`/`setStatus` lifecycle; `0034` (contact fields, `subject_held_elsewhere`) — **built** | Two-tenant isolation tests on the users list and email; D4 rules 1–2; a test that the same Zitadel user in two tenants never shows up in either tenant's reads |
 | **B** | With D1 = B, the in-app routes are not built. Instead: **second factor** — the API reads `amr` and refuses a holder of an `is_sensitive` permission without `mfa`; `0035` adds `device_session.second_factor` so a later grant ends a password-only session at refresh. **Code exchange on the API** — `POST /auth/session` takes `{code, codeVerifier, redirectUri, nonce}`, and the old `{idToken, nonce}` is still accepted for cached bundles; the IdP origin leaves the web CSP. **Custom domain** — `OIDC_SUBJECT_ISSUER`. Also `OIDC_ACCOUNT_URL`, dev IdP `amr`, and runbooks — **built** | Two-tenant test that the second-factor rule is decided per tenant; refusal, audit and refresh revocation, each with a positive control; the code exchange never reaches the IdP for an unenrolled key or an unbound nonce, and never echoes the IdP's body; the conformance test shows the page never connects to the IdP; issuer pinning after a domain move |
 | **C** | `0036` (invites, operator audit, registry RLS for a NOBYPASSRLS operator); `/invite` and `/onboard` (API and PWA screens); staff set-up links; tenant suspension enforced; operator sign-in; `tenants.provision` with checkpoints — **built** | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token; two-tenant invite isolation; provision resumes after an IdP failure; the plane runs under the real `erp_operator` grants |
-| **D** | Generic template; locations API and screen; setup checklist; QR codes; price-list auto-select | Isolation on `locations.list` and `setup.checklist`; sync-scope test that a new location reaches the right devices only |
+| **D** | Generic template; locations API and screen; setup checklist; QR codes; price-list auto-select; `0037` (receipt defaults) and `0038` (incremental closure) — **built** | Isolation on `locations.list`, `locations.types` and `setup.checklist`; sync-scope test that a new location reaches the right devices only; closure equivalence with a full rebuild |
 | **E** | `apps/operator` | Playwright: provision → copy link → onboard → activate, end to end against the fake IdP |
 | **F** | the `demo_request` migration (numbered at merge); `/public/demo-requests`; `apps/marketing` | Honeypot and rate-limit tests; Playwright submits the form → the lead appears in the operator queue |
 
 Every PR runs `pnpm lint:money`, `pnpm lint:payroll`, `pnpm typecheck`, `pnpm build` and the
 affected Vitest suites. No money or payroll code is touched. The generic template ships **no chart
 of accounts** until the ledger engineer has written a generic one, and a tenant on it cannot have
-its ledger go live until a qualified accountant has reviewed that chart (§2.8). The readiness
-screen shows this as a blocking item.
+its ledger go live until a qualified accountant has reviewed that chart (§2.8). The setup
+checklist shows this as an open **Books** step (PR D).
 
 ## 7. Not in scope
 
