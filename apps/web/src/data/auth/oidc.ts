@@ -15,7 +15,7 @@
  * and the sync service, and no IdP token ever sits in this page's memory.
  */
 import { authConfigResponse, type AuthConfigResponse } from '@erp/contracts';
-import { randomB64url, sha256B64url } from './webcrypto';
+import { prepareAuthorization, readAuthorizationCallback, PENDING_AUTHORIZATION_TTL_MS } from '@erp/browser-auth/pkce';
 
 export interface PendingSignIn {
   readonly state: string;
@@ -44,53 +44,14 @@ export async function prepareSignIn(
   redirectUri: string,
   nowMs: number = Date.now(),
 ): Promise<{ url: string; pending: PendingSignIn }> {
-  const verifier = randomB64url(32);
-  const challenge = await sha256B64url(verifier);
-  const state = randomB64url(16);
-  const nonce = `${deviceJkt}.${randomB64url(16)}`;
-  const url = new URL(config.authorizationEndpoint);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('client_id', config.clientId);
-  url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('scope', config.scope);
-  url.searchParams.set('state', state);
-  url.searchParams.set('nonce', nonce);
-  url.searchParams.set('code_challenge', challenge);
-  url.searchParams.set('code_challenge_method', 'S256');
   // A shared counter tablet: never silently reuse the previous clerk's IdP
   // session. Every sign-in is the person standing here.
-  url.searchParams.set('prompt', 'login');
-  return {
-    url: url.toString(),
-    pending: {
-      state,
-      nonce,
-      verifier,
-      redirectUri,
-      createdAtMs: nowMs,
-      accountUrl: config.accountUrl ?? null,
-    },
-  };
+  const { url, pending } = await prepareAuthorization(config, deviceJkt, redirectUri, { prompt: 'login', nowMs });
+  return { url, pending: { ...pending, accountUrl: config.accountUrl ?? null } };
 }
 
-/** A pending sign-in older than this is refused: the IdP round trip is minutes, not hours. */
-export const PENDING_SIGN_IN_TTL_MS = 10 * 60 * 1000;
+export const PENDING_SIGN_IN_TTL_MS = PENDING_AUTHORIZATION_TTL_MS;
 
-/**
- * Read the IdP's redirect back to us: refuse an error, a callback this tab did
- * not start (CSRF, a stale tab) or one that took too long, and return the
- * authorization code. The API exchanges it — not this page.
- */
 export function readCallback(callbackUrl: string, pending: PendingSignIn, nowMs: number = Date.now()): string {
-  const cb = new URL(callbackUrl);
-  const error = cb.searchParams.get('error');
-  if (error) throw new Error(`the sign-in provider refused: ${error}`);
-  if (cb.searchParams.get('state') !== pending.state) {
-    // A callback this tab did not start — CSRF or a stale tab. Refused.
-    throw new Error('this sign-in was not started on this device');
-  }
-  if (nowMs - pending.createdAtMs > PENDING_SIGN_IN_TTL_MS) throw new Error('the sign-in took too long — start again');
-  const code = cb.searchParams.get('code');
-  if (!code) throw new Error('the sign-in provider returned no code');
-  return code;
+  return readAuthorizationCallback(callbackUrl, pending, nowMs);
 }

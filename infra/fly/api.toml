@@ -37,6 +37,9 @@ kill_timeout = "30s"             # > SHUTDOWN_GRACE_MS, so in-flight uploads dra
   CORS_ORIGINS = "https://CHANGE-ME-erp-web.fly.dev"
   # The PWA's origin: onboarding and staff set-up links point here (PR C).
   PUBLIC_WEB_URL = "https://CHANGE-ME-erp-web.fly.dev"
+  # The operator console's origin: its redirect URI is <this>/callback and it is
+  # the only origin CORS lets call /operator/*. Inert until OPERATOR_SUBJECTS is set.
+  OPERATOR_WEB_URL = "https://CHANGE-ME-erp-operator.example"
   RATE_LIMIT_PATHS = "/sync/token,/auth,/enrol,/invite,/onboard,/operator/session"
   # Worker: platform defaults for the §9.4 thresholds (packages/ops/src/config.ts).
   ALERT_ENVIRONMENT = "production"

@@ -20,6 +20,11 @@ import type { OperatorContext, OperatorDeps } from './trpc.js';
 export interface OperatorPlane {
   readonly auth: OperatorAuth;
   readonly deps: OperatorDeps;
+  /**
+   * The console's origin (OPERATOR_WEB_URL). The ONLY browser origin CORS
+   * lets call /operator/* — and it may call nothing else (server.ts).
+   */
+  readonly webOrigin?: string | undefined;
 }
 
 function header(req: FastifyRequest, name: string): string | undefined {

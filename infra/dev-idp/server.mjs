@@ -28,8 +28,10 @@
  * from the enrolled device, never from here).
  *
  * Env: DEV_IDP_PORT (9400), DEV_IDP_ISSUER (http://localhost:9400),
- *      DEV_IDP_CLIENT_ID (erp-pwa-dev),
- *      DEV_IDP_REDIRECTS (comma list; default the Vite dev origins + /auth/callback)
+ *      DEV_IDP_CLIENT_ID (comma list; default erp-pwa-dev,erp-operator-dev —
+ *        the PWA and the operator console, apps/operator),
+ *      DEV_IDP_REDIRECTS (comma list; default the Vite dev origins + /auth/callback,
+ *        and the console's http://localhost:5174/callback)
  */
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -37,10 +39,15 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const PORT = Number(process.env.DEV_IDP_PORT ?? 9400);
 const ISSUER = process.env.DEV_IDP_ISSUER ?? `http://localhost:${PORT}`;
-const CLIENT_ID = process.env.DEV_IDP_CLIENT_ID ?? 'erp-pwa-dev';
+const CLIENT_IDS = new Set(
+  (process.env.DEV_IDP_CLIENT_ID ?? 'erp-pwa-dev,erp-operator-dev')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
 const REDIRECTS = new Set(
   (process.env.DEV_IDP_REDIRECTS ??
-    'http://localhost:5173/auth/callback,http://127.0.0.1:5173/auth/callback,http://localhost:4173/auth/callback')
+    'http://localhost:5173/auth/callback,http://127.0.0.1:5173/auth/callback,http://localhost:4173/auth/callback,http://localhost:5174/callback')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
@@ -109,7 +116,7 @@ const server = createServer(async (req, res) => {
       const p = url.searchParams;
       const problems = [];
       if (p.get('response_type') !== 'code') problems.push('response_type must be code');
-      if (p.get('client_id') !== CLIENT_ID) problems.push(`unknown client_id (expected ${CLIENT_ID})`);
+      if (!CLIENT_IDS.has(p.get('client_id') ?? '')) problems.push(`unknown client_id (expected one of ${[...CLIENT_IDS].join(', ')})`);
       if (!REDIRECTS.has(p.get('redirect_uri') ?? '')) problems.push('redirect_uri is not allow-listed');
       if (p.get('code_challenge_method') !== 'S256' || !p.get('code_challenge')) problems.push('PKCE S256 is required');
       if (!p.get('nonce')) problems.push('nonce is required');
@@ -187,6 +194,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`[dev-idp] DEV ONLY OIDC provider at ${ISSUER} (client_id ${CLIENT_ID}, kid ${KID})`);
-  console.log(`[dev-idp] API env: OIDC_ISSUER=${ISSUER} OIDC_CLIENT_ID=${CLIENT_ID}`);
+  const ids = [...CLIENT_IDS];
+  console.log(`[dev-idp] DEV ONLY OIDC provider at ${ISSUER} (client_id ${ids.join(', ')}, kid ${KID})`);
+  console.log(`[dev-idp] API env: OIDC_ISSUER=${ISSUER} OIDC_CLIENT_ID=${ids[0]}`);
 });

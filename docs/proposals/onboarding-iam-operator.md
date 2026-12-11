@@ -469,6 +469,39 @@ answer `202 { ok: true }`, so a bot learns nothing. Limits are 5 an hour per IP 
   light SaaS style the founder chose for the back office. A free Render static site with
   `connect-src` limited to the API, `noindex`, and no service worker, so it never runs offline
   with stale tenant state.
+
+  > **As built in PR E.**
+  >
+  > - **The browser key ceremony is one package**, `@erp/browser-auth`: the non-extractable P-256
+  >   key, ES256 signing, DPoP proofs and the PKCE half of the sign-in. The PWA's `webcrypto.ts`
+  >   and `dpop.ts` moved there (thin re-exports keep its imports), and its `oidc.ts` delegates to
+  >   it. There is one implementation of the thing both apps' security rests on.
+  > - **The console speaks tRPC's wire directly** (superjson envelope over `fetch`) rather than
+  >   bundling a tRPC client, as the PWA already does. Its types are kept by hand so no server code
+  >   enters a browser bundle; the end-to-end test pins them against the real router.
+  > - **Sign-in.** A fresh non-extractable key per sign-in, kept in IndexedDB across the trip to the
+  >   IdP; the verifier and state in `sessionStorage`; the code exchanged at `POST
+  >   /operator/session` with a DPoP proof. The 30-minute token lives in `sessionStorage` (useless
+  >   without the key) and there is no refresh. The callback strips the code from the address bar
+  >   before anything else runs.
+  > - **CORS is per plane.** `OPERATOR_WEB_URL` is the only origin allowed to call `/operator/*`,
+  >   and it may call nothing else; `CORS_ORIGINS` (the PWA) may not call `/operator/*`. The API
+  >   refuses to start if the console's origin is listed in `CORS_ORIGINS`.
+  > - **CSP.** The build writes a `<meta>` policy whose `connect-src` is `'self'` plus the exact
+  >   `VITE_API_URL` origin (and refuses a non-https API). Render adds an enforced header policy
+  >   for `frame-ancestors 'none'`, bounded to `*.fly.dev`. No fonts, workers, manifest or service
+  >   worker; `noindex` by meta, `robots.txt` and `X-Robots-Tag`.
+  > - **Screens.** Businesses (status filter, search), New business (one form; the idempotency key
+  >   is made once per form, so a retried submit resumes the same tenant), and a business page:
+  >   overview, the tax gate naming each unconfirmed rate, Activate behind a confirmation, Suspend
+  >   with a required reason, Reactivate, a fresh onboarding link until a device enrols, the
+  >   provisioning steps and the operator audit. Tax rates are never confirmed from the console.
+  > - **The end-to-end test needs no Docker.** `apps/api/test/support/operator-e2e-stack.ts` runs
+  >   the real API server over PGlite with the fake IdP admin, beside the dev IdP, which now serves
+  >   both public clients. "Onboard" is the owner's device redeeming the link from Node with its
+  >   own key — the same calls the PWA's `/onboard` screen makes. A control port, test-only,
+  >   confirms tax rates the way a practitioner would outside the product, so the test shows
+  >   activation refused and then allowed. It runs in CI as its own job.
 - **`apps/marketing`:** **Astro**, static output and no JavaScript by default. It is for prospects
   on phones over slow connections, so a pre-rendered page beats a React bundle, and it adds no new
   runtime to the product. Free Render static site. No tenant #1 names, figures or photos.
@@ -504,7 +537,7 @@ sites) and the POC and production runbooks.
 | **B** | With D1 = B, the in-app routes are not built. Instead: **second factor** — the API reads `amr` and refuses a holder of an `is_sensitive` permission without `mfa`; `0035` adds `device_session.second_factor` so a later grant ends a password-only session at refresh. **Code exchange on the API** — `POST /auth/session` takes `{code, codeVerifier, redirectUri, nonce}`, and the old `{idToken, nonce}` is still accepted for cached bundles; the IdP origin leaves the web CSP. **Custom domain** — `OIDC_SUBJECT_ISSUER`. Also `OIDC_ACCOUNT_URL`, dev IdP `amr`, and runbooks — **built** | Two-tenant test that the second-factor rule is decided per tenant; refusal, audit and refresh revocation, each with a positive control; the code exchange never reaches the IdP for an unenrolled key or an unbound nonce, and never echoes the IdP's body; the conformance test shows the page never connects to the IdP; issuer pinning after a domain move |
 | **C** | `0036` (invites, operator audit, registry RLS for a NOBYPASSRLS operator); `/invite` and `/onboard` (API and PWA screens); staff set-up links; tenant suspension enforced; operator sign-in; `tenants.provision` with checkpoints — **built** | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token; two-tenant invite isolation; provision resumes after an IdP failure; the plane runs under the real `erp_operator` grants |
 | **D** | Generic template; locations API and screen; setup checklist; QR codes; price-list auto-select; `0037` (receipt defaults) and `0038` (incremental closure) — **built** | Isolation on `locations.list`, `locations.types` and `setup.checklist`; sync-scope test that a new location reaches the right devices only; closure equivalence with a full rebuild |
-| **E** | `apps/operator` | Playwright: provision → copy link → onboard → activate, end to end against the fake IdP |
+| **E** | `apps/operator`; `@erp/browser-auth`; per-plane CORS; Render static site — **built** | Playwright: provision → copy link → onboard → activate, end to end against the real API (PGlite) and the dev IdP; a password-only operator and a non-operator are refused; the console's origin cannot call tenant routes and the PWA's cannot call `/operator/*` |
 | **F** | the `demo_request` migration (numbered at merge); `/public/demo-requests`; `apps/marketing` | Honeypot and rate-limit tests; Playwright submits the form → the lead appears in the operator queue |
 
 Every PR runs `pnpm lint:money`, `pnpm lint:payroll`, `pnpm typecheck`, `pnpm build` and the

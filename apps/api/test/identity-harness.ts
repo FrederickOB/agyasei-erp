@@ -116,7 +116,7 @@ export interface RigParts {
 export async function createIdentityRig(
   serviceOverrides: Partial<IdentityServiceOptions> = {},
   oidcOverrides: Partial<Pick<OidcConfig, 'subjectIssuer' | 'accountUrl'>> = {},
-  serverExtras: { operator?: (parts: RigParts) => OperatorPlane } = {},
+  serverExtras: { operator?: (parts: RigParts) => OperatorPlane; corsOrigins?: readonly string[] } = {},
 ): Promise<IdentityRig> {
   const h = await createApiHarness();
   const { privateKey: idpPrivate, publicKey: idpPublic } = await generateKeyPair('ES256');
@@ -153,6 +153,7 @@ export async function createIdentityRig(
     identity,
     publicUrl: API,
     operator: serverExtras.operator?.({ h, signing, idpKeys, idpDiscovery }),
+    corsOrigins: serverExtras.corsOrigins,
   });
 
   async function idToken(

@@ -16,6 +16,7 @@
     "e2e:perf": "pnpm run e2e:build && playwright test --config playwright.perf.config.ts"
   },
   "dependencies": {
+    "@erp/browser-auth": "workspace:*",
     "@erp/contracts": "workspace:*",
     "@erp/money": "workspace:*",
     "@erp/sequence": "workspace:*",

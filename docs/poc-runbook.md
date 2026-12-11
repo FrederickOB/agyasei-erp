@@ -262,6 +262,19 @@ value marked `sync: false`. Only the static site `erp-poc-web` is used now; skip
 | `VITE_API_URL`       | `https://agyasei-api.fly.dev`  |
 | `VITE_POWERSYNC_URL` | step 4                         |
 
+### 5d. The operator console on Render
+
+The same Blueprint holds `erp-poc-operator`, the operator console (`apps/operator`). It is a
+static site with one value, `VITE_API_URL` = `https://agyasei-api.fly.dev`; the build refuses
+without it, because the page's CSP lets it connect to that origin and nothing else. There is no
+service worker (it never runs offline on stale tenant state), search engines are told not to
+index it, and it cannot be framed.
+
+It does nothing until the API's operator plane is on (§8a step 1). `poc-api.toml` already sets
+`OPERATOR_WEB_URL = "https://erp-poc-operator.onrender.com"`: the console's redirect URI is that
+origin plus `/callback`, and it is the only origin the API lets call `/operator/*`. Do **not**
+add it to `CORS_ORIGINS` — the API refuses to start if you do.
+
 ## 6. PowerSync — connect, authenticate, deploy the rules (the IPv6 test)
 
 1. **Database connection:** host `db.<ref>.supabase.co`, port `5432`, database `postgres`, user
@@ -340,20 +353,25 @@ already has a device is reported as "already onboarded", which is expected.
 Tenant #1 is onboarded through the owner's link, not `poc:setup`. Drill it here first, end to end,
 on a **second** demo company:
 
-1. Do production-runbook §1.9 steps 1–2 against the POC: the operator client at Zitadel, and the
-   four operator variables as Fly secrets. `PUBLIC_WEB_URL` is already in `poc-api.toml`.
-2. Until the console ships (PR E), call `tenants.provision` with the operator token. Use a real
-   mailbox you control as the owner's email, and `timezone: "Africa/Accra"`. To drill the generic
-   template and a first branch too: `templateId: "general-distribution"` and
-   `firstDevice: { …, location: "first_outlet", firstOutletName: "Main Store" }` — the device is
-   then homed at that branch in step 4 instead of head office.
+1. Do production-runbook §1.9 steps 1–2 against the POC: the operator client at Zitadel (redirect
+   URI `https://erp-poc-operator.onrender.com/callback`), and the three operator secrets on Fly.
+   `PUBLIC_WEB_URL` and `OPERATOR_WEB_URL` are already in `poc-api.toml`. Deploy the console
+   (§5d).
+2. Open the console, sign in (password **and** authenticator), **New business**. Use a real
+   mailbox you control as the owner's email and `Africa/Accra` as the time zone. To drill the
+   generic template and a first branch too, choose **General distribution** and **At their first
+   branch** (e.g. "Main Store") — the device is then homed at that branch in step 4 instead of
+   head office. Press **Copy link**.
 3. Open the invitation email from Zitadel: set a password and add an authenticator app.
 4. On a laptop that is **not** enrolled, open the onboarding link → **Set up this device** →
    **Sign in** → choose a PIN. The device is the company's first, homed at head office.
-5. Check: the link now answers "already used"; `tenants.get` shows `ownerInviteState: redeemed`;
+5. Check: the link now answers "already used"; the console's business page shows **Owner
+   onboarded** and one enrolled device, and no longer offers a fresh link;
    **People → add** someone with no email returns a set-up link, which opens Zitadel's own page.
-6. Suspend the company: sign-in is refused. Reactivate it: sign-in works again.
-7. Unset the operator variables and redeploy.
+6. From the console, **Suspend…** the company (a reason is required): sign-in is refused.
+   **Reactivate** it: sign-in works again. **Activate** stays disabled while the console lists
+   unconfirmed tax rates — that is the §2.8 gate, and it is closed outside the console.
+7. Unset the three operator secrets and redeploy. The console then says the operator plane is off.
 
 If any step fails on the day, fall back to `pnpm poc:setup` (above). It is kept on purpose.
 

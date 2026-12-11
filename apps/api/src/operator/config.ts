@@ -97,6 +97,7 @@ export function operatorPlaneFromEnv(env: Env, deps: OperatorEnvDeps): OperatorP
   });
   return {
     auth,
+    webOrigin: webUrl!,
     deps: {
       admin: deps.admin!,
       runner: deps.runner,

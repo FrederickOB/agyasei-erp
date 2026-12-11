@@ -168,12 +168,18 @@ The operator plane is **off in normal running**. To provision:
 2. At Zitadel, create a **separate** public OIDC client for the console (PKCE, no secret, redirect
    URI `<OPERATOR_WEB_URL>/callback`). Set `OPERATOR_OIDC_CLIENT_ID`, `OPERATOR_WEB_URL`, and
    `OPERATOR_SUBJECTS=<OIDC_ISSUER>|<your Zitadel user ID>`. Your account needs an authenticator
-   app: an operator without `mfa` is refused. Add the console's origin to `CORS_ORIGINS`.
-   `PUBLIC_WEB_URL` (the PWA) is in `fly.toml`.
-3. Deploy, then run `tenants.provision`. The owner gets Zitadel's invitation email, where they set
-   their password and authenticator. You send them the **onboarding link** it returns. The link
-   lasts 72 hours, enrols the first device only, and can be reissued until a device enrols.
-4. **Unset all four operator variables and redeploy.**
+   app: an operator without `mfa` is refused. **Do not** add the console's origin to
+   `CORS_ORIGINS`: `OPERATOR_WEB_URL` alone lets it call `/operator/*`, and nothing else, and the
+   API refuses to start if the console is listed as a tenant origin. `PUBLIC_WEB_URL` (the PWA)
+   and `OPERATOR_WEB_URL` are in `fly.toml`.
+3. Deploy the console (`apps/operator`, a static site built with `VITE_API_URL` set to the API —
+   `infra/render/build-operator.mjs`), sign in, and use **New business**. The owner gets Zitadel's
+   invitation email, where they set their password and authenticator. You copy the **onboarding
+   link** the console shows and send it to them yourself. The link lasts 72 hours, enrols the
+   first device only, and can be reissued from the business's page until a device enrols.
+4. **Unset `OPERATOR_SUBJECTS`, `OPERATOR_OIDC_CLIENT_ID` and `OPERATOR_DATABASE_URL`, and
+   redeploy.** `OPERATOR_WEB_URL` may stay in `fly.toml`: it is inert while `OPERATOR_SUBJECTS` is
+   empty, and the console then only says the operator plane is off.
 
 Activation stays blocked until every tax rate in force is confirmed by a practitioner (`CLAUDE.md`
 §2.8; Q8). The console shows the gap; it cannot close it. `bootstrapFirstAdmin` / `poc:setup`

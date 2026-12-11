@@ -79,6 +79,35 @@ jobs:
             apps/web/test-results
           retention-days: 14
 
+  # The operator console end to end (apps/operator/playwright.config.ts):
+  # provision → copy link → onboard → activate, against the REAL API over
+  # PGlite and the dev IdP — all local to the runner, no Docker, no secrets.
+  operator-console:
+    name: operator console (provision → onboard → activate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6 # version from package.json "packageManager"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: install Chromium
+        run: pnpm --filter @erp/operator exec playwright install --with-deps chromium
+      - name: run
+        run: pnpm --filter @erp/operator e2e
+      - name: keep the report and traces when something fails
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: operator-playwright-report
+          path: |
+            apps/operator/playwright-report
+            apps/operator/test-results
+          retention-days: 14
+
   images:
     name: docker images
     runs-on: ubuntu-latest

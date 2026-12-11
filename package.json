@@ -18,6 +18,7 @@
     "dev:idp": "node infra/dev-idp/server.mjs",
     "dev:api": "pnpm --filter @erp/api dev:stack",
     "dev:web": "pnpm --filter @erp/web dev",
+    "dev:operator": "pnpm --filter @erp/operator dev",
     "lint:payroll": "node tools/lint-payroll.mjs",
     "dev:post-settled": "tsx infra/scripts/dev-post-settled.ts",
     "release:smoke": "pnpm --filter @erp/api build && infra/scripts/release-smoke.sh",

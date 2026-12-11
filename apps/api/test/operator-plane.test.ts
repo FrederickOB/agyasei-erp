@@ -87,6 +87,7 @@ function planeFor(parts: RigParts, idp: FakeIdp, admin: AdminRunner): OperatorPl
       redirectUris: [REDIRECT],
       fetchFn: fakeFetch,
     }),
+    webOrigin: OP_WEB,
     deps: { admin, runner: parts.h.db, clock: parts.h.deps.clock, idp, publicWebUrl: PWA },
   };
 }
@@ -98,7 +99,7 @@ let idp: FakeIdp;
 
 beforeAll(async () => {
   idp = createFakeIdp(IDP_ISSUER);
-  rig = await createIdentityRig({ idp }, {}, { operator: (parts) => planeFor(parts, idp, parts.h.deps.admin!) });
+  rig = await createIdentityRig({ idp }, {}, { operator: (parts) => planeFor(parts, idp, parts.h.deps.admin!), corsOrigins: [PWA] });
   rigRef = rig;
 });
 afterAll(async () => {
@@ -307,6 +308,43 @@ describe('the planes do not mix', () => {
 });
 
 // ===========================================================================
+
+describe('CORS: each page may call only its own plane', () => {
+  const preflight = (url: string, origin: string) =>
+    rig.app.inject({
+      method: 'OPTIONS',
+      url,
+      headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization,content-type,dpop' },
+    });
+
+  it('the console’s origin reaches /operator/* and no tenant route', async () => {
+    const op = await preflight('/operator/trpc/tenants.provision', OP_WEB);
+    expect(op.headers['access-control-allow-origin']).toBe(OP_WEB);
+    expect(String(op.headers['access-control-allow-headers'])).toContain('dpop');
+    expect((await preflight('/operator/session', OP_WEB)).headers['access-control-allow-origin']).toBe(OP_WEB);
+    for (const tenantPath of ['/trpc/admin.users.list', '/auth/session', '/sync/token']) {
+      expect((await preflight(tenantPath, OP_WEB)).headers['access-control-allow-origin']).toBeUndefined();
+    }
+  });
+
+  it('the PWA’s origin reaches the tenant routes and not /operator/*', async () => {
+    expect((await preflight('/trpc/admin.users.list', PWA)).headers['access-control-allow-origin']).toBe(PWA);
+    expect((await preflight('/operator/trpc/tenants.list', PWA)).headers['access-control-allow-origin']).toBeUndefined();
+    expect((await preflight('/operator/session', PWA)).headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('refuses to start with the console listed among the tenant origins', async () => {
+    await expect(
+      createIdentityRig({ idp: createFakeIdp(IDP_ISSUER) }, {}, { operator: (parts) => planeFor(parts, idp, parts.h.deps.admin!), corsOrigins: [PWA, OP_WEB] }),
+    ).rejects.toThrow(/CORS_ORIGINS must not include OPERATOR_WEB_URL/);
+  });
+
+  it('any other origin reaches neither', async () => {
+    for (const path of ['/operator/trpc/tenants.list', '/trpc/admin.users.list']) {
+      expect((await preflight(path, 'https://evil.example.test')).headers['access-control-allow-origin']).toBeUndefined();
+    }
+  });
+});
 
 describe('tenants.provision', () => {
   it('provisions a tenant whose onboarding link enrols the owner’s first device; the owner then signs in', async () => {

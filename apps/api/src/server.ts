@@ -8,7 +8,7 @@
  * here and never reaches a handler (02 §2.7 "drain before wipe"); a request
  * the revocation store cannot vouch for is answered `503` here (§2.2 step 4).
  */
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import {
   fastifyTRPCPlugin,
@@ -75,15 +75,18 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
   // Before anything else, so a limited request does no other work.
   if (opts.rateLimit) registerRateLimit(app, opts.rateLimit);
 
-  if (opts.corsOrigins && opts.corsOrigins.length > 0) {
-    const allowed = new Set(opts.corsOrigins);
-    await app.register(cors, {
-      origin: (origin, cb) => {
-        // Same-origin/non-browser callers send no Origin header — allow them;
-        // they are not subject to the browser's cross-origin rules anyway.
-        if (!origin) return cb(null, true);
-        cb(null, allowed.has(origin));
-      },
+  // Two planes, two allow-lists. The PWA's origins may call the tenant routes
+  // and never /operator/*; the operator console's ONE origin may call
+  // /operator/* and nothing else. Neither page can drive the other plane even
+  // with a credential in hand, and a third origin can drive neither.
+  const tenantOrigins = new Set(opts.corsOrigins ?? []);
+  const operatorOrigin = opts.operator?.webOrigin ?? null;
+  if (operatorOrigin !== null && tenantOrigins.has(operatorOrigin)) {
+    // Listing the console in CORS_ORIGINS would let it drive tenant routes too.
+    throw new Error('CORS_ORIGINS must not include OPERATOR_WEB_URL — the console reaches /operator/* through OPERATOR_WEB_URL alone');
+  }
+  if (tenantOrigins.size > 0 || operatorOrigin !== null) {
+    const base = {
       methods: ['GET', 'POST', 'OPTIONS'],
       // `dpop` carries the device's proof-of-possession on every request.
       allowedHeaders: ['authorization', 'content-type', 'dpop'],
@@ -91,6 +94,15 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
       // browser must not be told to attach ambient credentials.
       credentials: false,
       maxAge: 86400,
+    };
+    await app.register(cors, () => async (req: FastifyRequest) => {
+      const origin = req.headers.origin;
+      // Same-origin/non-browser callers send no Origin header — allow them;
+      // they are not subject to the browser's cross-origin rules anyway.
+      if (!origin) return { ...base, origin: true };
+      const path = req.url.split('?')[0] ?? '';
+      const allowed = path.startsWith('/operator/') ? origin === operatorOrigin : tenantOrigins.has(origin);
+      return { ...base, origin: allowed };
     });
   }
 

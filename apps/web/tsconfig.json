@@ -13,7 +13,8 @@
     "baseUrl": ".",
     "paths": {
       "@erp/contracts": ["../../packages/contracts/src/index.ts"],
-      "@erp/money": ["../../packages/money/src/index.ts"]
+      "@erp/money": ["../../packages/money/src/index.ts"],
+      "@erp/browser-auth/*": ["../../packages/browser-auth/src/*.ts"]
     }
   },
   "include": [

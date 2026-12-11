@@ -7,3 +7,6 @@ dist/
 !.env.example
 coverage/
 .DS_Store
+apps/operator/dist-e2e/
+apps/operator/test-results/
+apps/operator/playwright-report/
