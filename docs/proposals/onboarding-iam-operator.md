@@ -287,6 +287,25 @@ would otherwise have to share.
 
 ### 3.2 HTTP routes (Fastify, beside `identity/routes.ts`; bodies are never logged)
 
+> **As built in PR C (D1 = B).** The `/auth/login/*` and `/auth/password/*` rows below are not
+> built. The invite routes are:
+>
+> | Route | Body | Returns |
+> |---|---|---|
+> | `POST /invite/inspect` | `{ token }` | `{ purpose, companyName, displayName, emailMasked, expiresAt, device }`. Read-only. `no-store` |
+> | `POST /onboard/enrol` | `{ token, publicJwk, idempotencyKey, appVersion? }` + DPoP from the **new** key | The `/auth/enrol` response. It enrols the business's **first** device only. The owner then signs in through the ordinary hosted flow; the password and authenticator are set on Zitadel's page from the invitation email that `linkOrCreateIdentity` sent |
+> | `POST /invite/accept` | `{ token }` | `{ setupUrl }`: Zitadel's own hosted set-up page (`/v2/users/{id}/invite_code`). Only for a person with **no email** who has never signed in. An email identity is refused (D4: its code goes only to the mailbox). An IdP failure releases the link so it can be retried |
+>
+> **The tenant comes from the token's route row, never from the request.** Tokens are 32 random
+> bytes, and only `sha256` is stored. A link lasts 72 hours, and reissuing it supersedes the
+> earlier one. The owner link has three more protections: an advisory lock plus a re-check make it
+> one-time even under a race; a trigger refuses to issue one once any device exists; and any
+> device enrolment, including an ordinary code, retires a live owner link. A suspended tenant
+> refuses these routes, sign-in, refresh and every authenticated request (`403 tenant_suspended`).
+> A device's outbox is kept until the tenant is reactivated.
+
+**As proposed (D1 = A — superseded):**
+
 | Route | Body | Returns |
 |---|---|---|
 | `POST /auth/login/start` | `{ nonce }` + DPoP | `{ flow }` |
@@ -333,6 +352,43 @@ last completed step.
 
 **Tax rates are never confirmed from the operator console.** It shows unconfirmed rates. Confirming
 one is the qualified practitioner's act (§2.8).
+
+> **As built in PR C.**
+> - **Sign-in.** `GET /operator/config` and `POST /operator/session` (`{code, codeVerifier,
+>   redirectUri, nonce}` + DPoP; code only, no raw `id_token` path). The console has its own OIDC
+>   client (`OPERATOR_OIDC_CLIENT_ID`) and exactly one redirect URI, `${OPERATOR_WEB_URL}/callback`.
+>   Checks run in this order: nonce bound to the key, then redirect URI, then code exchange, then
+>   `id_token` (issuer pinned), then replay, then `OPERATOR_SUBJECTS`, then `mfa`. Membership is
+>   checked before the second factor, so a non-operator learns nothing about what the IdP proved.
+>   `OPERATOR_SUBJECTS` is re-checked **on every request**, so removing someone ends their access
+>   at once.
+> - **Separation.** `/operator/trpc` is its own tRPC instance with its own context. Any credential
+>   there that is not a valid operator token is `403`, a tenant's included. An operator token is
+>   `401` on every tenant route, because the audience differs.
+> - **Registry access under RLS.** `erp_operator` is NOBYPASSRLS, and `platform.tenant` has forced
+>   RLS. Before 0036, the operator plane would have seen nothing in production. Now each operator
+>   statement acts on **one** registry row with that tenant's id in the GUC (`0036` gives the
+>   policies `with check`). Listing goes through the SECURITY DEFINER
+>   `platform.tenant_ops_summary()`, which returns counts only. A test runs the whole plane as a
+>   real NOBYPASSRLS `erp_operator` holding exactly the converged grants.
+> - **`tenants.provision` steps:** `registry → template → network → identity → owner → invite`.
+>   - The tenant id is derived from the idempotency key.
+>   - The same key with different input is `CONFLICT`.
+>   - A replay after success issues a fresh link that supersedes the last one, unless a device has
+>     enrolled.
+>   - **`network`** is new: the root GROUP location, named for the business, in an operator-entered
+>     IANA `timezone` (a new required input, since a jurisdiction can span zones). The owner's role
+>     is held at the root. Before this, only tenant #1's outlet tree created a root.
+>   - `firstDevice.location` is `'head_office'` only. `'first_outlet'` arrives with the locations
+>     API (PR D).
+>   - The owner's email is required.
+>   - `leadId` arrives with leads (PR F).
+> - **`tenants.list`** takes `{ status?, q? }`, capped at 500 rows. The jurisdiction filter and
+>   cursor wait for the console (PR E).
+> - **Staff links (§3.4).** `admin.users.create` returns `{ userId, setupLink }`. `setupLink` is
+>   non-null only when no email was given, so its presence says nothing the caller did not already
+>   know (D4 rule 1). `admin.users.reissueInvite { userId }` is new. Tokens are issued in their own
+>   transaction and never stored in a replayable response.
 
 ### 3.4 Tenant routers (existing `admin` router; permissions are declared on each procedure)
 
@@ -381,9 +437,10 @@ answer `202 { ok: true }`, so a bot learns nothing. Limits are 5 an hour per IP 
 | `ZITADEL_API_URL` | API | Defaults to `OIDC_ISSUER` |
 | `ZITADEL_SERVICE_PAT` *or* `ZITADEL_SERVICE_KEY_JSON` | API secret | Production refuses to start if both are missing while `IDP_PROVIDER=zitadel` |
 | `ZITADEL_ORG_ID` | API | The organisation new human users are created in |
-| `IDP_FLOW_KEY` | API secret | A256GCM key for `LoginFlow` (D1 option A only) |
-| `AUTH_UI` | API → `/auth/config` | `hosted` \| `in-app`; the PWA follows it |
-| `OPERATOR_SUBJECTS` | API secret | `issuer\|sub,issuer\|sub`; empty means the operator plane is off |
+| ~~`IDP_FLOW_KEY`~~ | — | Not built (D1 = B) |
+| ~~`AUTH_UI`~~ | — | Not built (D1 = B) |
+| `OPERATOR_SUBJECTS` | API secret | `issuer\|sub,issuer\|sub`; empty means the operator plane is off. The issuer is the subject namespace (`OIDC_SUBJECT_ISSUER ?? OIDC_ISSUER`) |
+| `OPERATOR_OIDC_CLIENT_ID` | API secret | The console's own public client at the IdP (PKCE). Required when `OPERATOR_SUBJECTS` is set |
 | `OPERATOR_DATABASE_URL` | API | Exists already. The operator router needs it |
 | `PUBLIC_WEB_URL` / `OPERATOR_WEB_URL` / `MARKETING_ORIGIN` | API | For links and CORS |
 | `DEMO_REQUEST_IP_PEPPER` | API secret | HMAC key for `ip_hash` |
@@ -398,7 +455,7 @@ sites) and the POC and production runbooks.
 |---|---|---|
 | **A** | IdP adapter with Zitadel and fake implementations; `admin.users.create`/`setStatus` lifecycle; `0034` (contact fields, `subject_held_elsewhere`) — **built** | Two-tenant isolation tests on the users list and email; D4 rules 1–2; a test that the same Zitadel user in two tenants never shows up in either tenant's reads |
 | **B** | With D1 = B, the in-app routes are not built. Instead: **second factor** — the API reads `amr` and refuses a holder of an `is_sensitive` permission without `mfa`; `0035` adds `device_session.second_factor` so a later grant ends a password-only session at refresh. **Code exchange on the API** — `POST /auth/session` takes `{code, codeVerifier, redirectUri, nonce}`, and the old `{idToken, nonce}` is still accepted for cached bundles; the IdP origin leaves the web CSP. **Custom domain** — `OIDC_SUBJECT_ISSUER`. Also `OIDC_ACCOUNT_URL`, dev IdP `amr`, and runbooks — **built** | Two-tenant test that the second-factor rule is decided per tenant; refusal, audit and refresh revocation, each with a positive control; the code exchange never reaches the IdP for an unenrolled key or an unbound nonce, and never echoes the IdP's body; the conformance test shows the page never connects to the IdP; issuer pinning after a domain move |
-| **C** | the invites migration (numbered at merge); `/invite` and `/onboard`; operator sign-in; `tenants.provision` with checkpoints | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token |
+| **C** | `0036` (invites, operator audit, registry RLS for a NOBYPASSRLS operator); `/invite` and `/onboard` (API and PWA screens); staff set-up links; tenant suspension enforced; operator sign-in; `tenants.provision` with checkpoints — **built** | One-time invariant under a race; operator routes refuse a tenant token with `403`; tenant routes refuse an operator token; two-tenant invite isolation; provision resumes after an IdP failure; the plane runs under the real `erp_operator` grants |
 | **D** | Generic template; locations API and screen; setup checklist; QR codes; price-list auto-select | Isolation on `locations.list` and `setup.checklist`; sync-scope test that a new location reaches the right devices only |
 | **E** | `apps/operator` | Playwright: provision → copy link → onboard → activate, end to end against the fake IdP |
 | **F** | the `demo_request` migration (numbered at merge); `/public/demo-requests`; `apps/marketing` | Honeypot and rate-limit tests; Playwright submits the form → the lead appears in the operator queue |

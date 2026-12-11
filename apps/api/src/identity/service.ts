@@ -7,6 +7,8 @@
  * WHERE THE TENANT COMES FROM, at every entry point — the whole point
  * ─────────────────────────────────────────────────────────────────────────
  *   enrol      the enrolment CODE (route: SHA-256 → tenant). Never a field.
+ *              Or the owner's onboarding LINK (route: SHA-256 → tenant),
+ *              which stands in for a code for the tenant's first device.
  *   sign-in    the device KEY, proven by a DPoP signature (route: jkt →
  *              tenant). The IdP's id_token contributes `iss` + `sub` only,
  *              mapped to a user INSIDE that tenant; no IdP claim names a tenant.
@@ -39,8 +41,11 @@ import type {
   DrainResponse,
   EnrolRequest,
   EnrolResponse,
+  InviteAcceptResponse,
+  InviteInspectResponse,
   LeaseEnvelope,
   OfflineMode,
+  OnboardEnrolRequest,
   RefreshRequest,
   SessionRequest,
   SessionResponse,
@@ -56,6 +61,9 @@ import {
   hashEnrolmentCode,
   normaliseEnrolmentCode,
 } from './enrolment-code.js';
+import { IdpUnavailable, type IdpAdminClient } from './idp/types.js';
+import { isPlaceholderEmail } from './idp/link.js';
+import { hashInviteToken, loadInvite, maskEmail } from './invite.js';
 import type { KeyRing } from './keys.js';
 import { DEFAULT_LEASE_POLICY, leaseClaimsFor, signLease, type LeasePolicy } from './lease.js';
 import { CodeExchangeFailed, exchangeCode, secondFactorProved, type IdTokenVerifier, type OidcConfig } from './oidc.js';
@@ -114,12 +122,18 @@ export interface IdentityServiceOptions {
   readonly replay?: ReplayCache;
   readonly perSource?: RateLimiter;
   readonly perTenant?: RateLimiter;
+  readonly perSourceInvite?: RateLimiter;
   /** How long a revocation-store answer may be reused. Default 5 s. */
   readonly revocationCacheMs?: number;
   readonly onAlert?: (alert: IdentityAlert) => void;
   readonly nowMs?: () => number;
   /** Outbound HTTP for the code exchange at the IdP (tests inject a fake token endpoint). */
   readonly fetchFn?: typeof fetch;
+  /**
+   * The IdP's admin surface, for staff set-up links (POST /invite/accept).
+   * Absent: a staff link answers 503 idp_not_configured.
+   */
+  readonly idp?: IdpAdminClient | undefined;
 }
 
 /**
@@ -190,6 +204,12 @@ export interface IdentityService {
   /** Verify a DPoP proof for a request that carries no access token. */
   proveDevice(req: RequestProof): Promise<VerifiedProof>;
   enrol(req: EnrolRequest, proof: VerifiedProof, source: string): Promise<EnrolResponse>;
+  /** POST /invite/inspect — public: what an invite link is for, before anyone commits. */
+  inspectInvite(token: string, source: string): Promise<InviteInspectResponse>;
+  /** POST /onboard/enrol — the owner's onboarding link enrols the tenant's FIRST device. */
+  enrolByInvite(req: OnboardEnrolRequest, proof: VerifiedProof, source: string): Promise<EnrolResponse>;
+  /** POST /invite/accept — a staff link for a person with no email → the IdP's one-time set-up page. */
+  acceptStaffInvite(token: string, source: string): Promise<InviteAcceptResponse>;
   signIn(req: SessionRequest, proof: VerifiedProof): Promise<SessionResponse>;
   refresh(req: RefreshRequest, proof: VerifiedProof): Promise<SessionResponse>;
   signOut(identity: VerifiedIdentity): Promise<void>;
@@ -217,6 +237,8 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
   const replay = opts.replay ?? createReplayCache();
   const perSource = opts.perSource ?? createRateLimiter(ENROL_PER_SOURCE_PER_HOUR, HOUR_MS);
   const perTenant = opts.perTenant ?? createRateLimiter(ENROL_PER_TENANT_PER_HOUR, HOUR_MS);
+  // Inspecting or accepting a link: generous (a page reloads), but bounded.
+  const perSourceInvite = opts.perSourceInvite ?? createRateLimiter(INVITE_PER_SOURCE_PER_HOUR, HOUR_MS);
   const leasePolicy = opts.leasePolicy ?? DEFAULT_LEASE_POLICY;
   const idleS = opts.sessionIdleS ?? SESSION_IDLE_S;
   const maxS = opts.sessionMaxS ?? SESSION_MAX_S;
@@ -280,6 +302,89 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
     if (device.status === 'suspended') {
       throw new IdentityError(403, 'device_suspended', 'this device is suspended');
     }
+  }
+
+  /**
+   * A tenant the operator has SUSPENDED (or that has been offboarded) signs
+   * nobody in, refreshes nothing and enrols nothing. Read under the tenant's
+   * own RLS — app_user sees exactly its own registry row. Nothing on a device
+   * is lost: its outbox waits, and uploads resume on reactivation. The
+   * revoked-device drain is deliberately NOT gated: data must never be lost.
+   */
+  async function tenantClosed(tx: Queryable): Promise<boolean> {
+    const r = await tx.query<{ status: string }>(`select status from platform.tenant where id = app.current_tenant()`);
+    const status = r.rows[0]?.status;
+    return status === undefined || TENANT_CLOSED.has(status);
+  }
+
+  async function refuseIfTenantClosed(tenantId: string): Promise<void> {
+    if (await opts.runner.withTenant(tenantId, tenantClosed)) {
+      throw new IdentityError(403, 'tenant_suspended', TENANT_SUSPENDED_MESSAGE);
+    }
+  }
+
+  /**
+   * Everything a NEWLY ENROLLED device row needs, whichever credential let it
+   * in — an enrolment code or the owner's onboarding link: the device, its
+   * location ceiling, and the pre-tenant key route.
+   */
+  async function insertEnrolledDevice(
+    atx: Queryable,
+    d: {
+      tenantId: string;
+      deviceId: string;
+      writeId: string;
+      label: string;
+      formFactor: string;
+      publicJwk: unknown;
+      jkt: string;
+      enrolledBy: string;
+      enrolmentCodeId: string | null;
+      appVersion: string | null;
+      locationId: string | null;
+    },
+  ): Promise<void> {
+    await atx.query(
+      `insert into app.device
+         (tenant_id, id, write_id, hlc, label, form_factor, public_jwk, jkt, status,
+          enrolled_by, enrolment_code_id, app_version, last_seen_at)
+       values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,'active',$9,$10,$11, transaction_timestamp())`,
+      [
+        d.tenantId, d.deviceId, d.writeId, opts.clock.next(), d.label, d.formFactor,
+        JSON.stringify(d.publicJwk), d.jkt, d.enrolledBy, d.enrolmentCodeId, d.appVersion,
+      ],
+    );
+    if (d.locationId !== null) {
+      await atx.query(
+        `insert into app.device_location_scope
+           (tenant_id, id, write_id, hlc, device_id, location_id, added_by)
+         values ($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          d.tenantId, deterministicUuid(d.deviceId, 'dls', d.locationId), d.writeId,
+          opts.clock.next(), d.deviceId, d.locationId, d.enrolledBy,
+        ],
+      );
+    }
+    await atx.query(`select platform.register_device_key($1, $2)`, [d.jkt, d.deviceId]);
+  }
+
+  /** Resolve an invite token to (tenant, invite id) through the pre-tenant route. */
+  async function routeInvite(token: string): Promise<{ tenantId: string; inviteId: string; hash: Buffer }> {
+    const hash = hashInviteToken(token);
+    const route = await opts.preTenant.withoutTenant(async (tx) => {
+      const r = await tx.query<{ tenant_id: string; invite_id: string }>(
+        `select tenant_id, invite_id from platform.resolve_account_invite($1)`,
+        [hash],
+      );
+      return r.rows[0];
+    });
+    if (!route) throw new IdentityError(404, 'invite_unknown', 'that link is not recognised — ask for a new one');
+    return { tenantId: route.tenant_id, inviteId: route.invite_id, hash };
+  }
+
+  function inviteGone(invite: { consumed: boolean; expired: boolean }): never {
+    if (invite.consumed) throw new IdentityError(409, 'invite_used', 'that link has already been used — ask for a new one');
+    throw new IdentityError(410, 'invite_expired', 'that link has expired — ask for a new one');
   }
 
   // ------------------------------------------------------------------------
@@ -380,6 +485,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
     | { kind: 'ok'; locationIds: string[] }
     | { kind: 'retired'; device: DeviceRow }
     | { kind: 'suspended' }
+    | { kind: 'tenant_closed' }
     | { kind: 'session_dead'; why: string };
 
   const livenessCache = new Map<string, { at: number; value: Liveness }>();
@@ -391,6 +497,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
     let value: Liveness;
     try {
       value = await opts.runner.withTenant(tenantId, async (tx) => {
+        if (await tenantClosed(tx)) return { kind: 'tenant_closed' } as const;
         const device = await loadDevice(tx, deviceId);
         if (!device) return { kind: 'session_dead', why: 'unknown device' } as const;
         if (device.status === 'retired') return { kind: 'retired', device } as const;
@@ -519,6 +626,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
         });
         throw new IdentityError(429, 'enrolment_rate_limited', 'too many enrolments for this business this hour');
       }
+      await refuseIfTenantClosed(tenantId);
 
       // Recording a refusal is its own small unit of work, so the burn and the
       // audit row survive the request failing.
@@ -604,29 +712,8 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
           return {
             response: response as unknown as JsonValue,
             apply: async (atx) => {
-              const hlc = opts.clock.next();
-              await atx.query(
-                `insert into app.device
-                   (tenant_id, id, write_id, hlc, label, form_factor, public_jwk, jkt, status,
-                    enrolled_by, enrolment_code_id, app_version, last_seen_at)
-                 values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,'active',$9,$10,$11, transaction_timestamp())`,
-                [
-                  tenantId, deviceId, req.idempotencyKey, hlc, code.label, code.form_factor,
-                  JSON.stringify(req.publicJwk), proof.jkt, code.issued_by, claim.code_id,
-                  req.appVersion ?? null,
-                ],
-              );
-              if (code.location_id !== null) {
-                await atx.query(
-                  `insert into app.device_location_scope
-                     (tenant_id, id, write_id, hlc, device_id, location_id, added_by)
-                   values ($1,$2,$3,$4,$5,$6,$7)`,
-                  [
-                    tenantId, deterministicUuid(deviceId, 'dls', code.location_id), req.idempotencyKey,
-                    opts.clock.next(), deviceId, code.location_id, code.issued_by,
-                  ],
-                );
-              }
+              // The code is consumed BEFORE the device row exists, so the
+              // device trigger (0036) sees the order the audit trail tells.
               await atx.query(
                 `update app.device_enrolment_code
                     set consumed_at = transaction_timestamp(), outcome = 'enrolled', device_id = $2,
@@ -634,7 +721,19 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
                   where id = $1`,
                 [claim.code_id, deviceId],
               );
-              await atx.query(`select platform.register_device_key($1, $2)`, [proof.jkt, deviceId]);
+              await insertEnrolledDevice(atx, {
+                tenantId,
+                deviceId,
+                writeId: req.idempotencyKey,
+                label: code.label,
+                formFactor: code.form_factor,
+                publicJwk: req.publicJwk,
+                jkt: proof.jkt,
+                enrolledBy: code.issued_by,
+                enrolmentCodeId: claim.code_id,
+                appVersion: req.appVersion ?? null,
+                locationId: code.location_id,
+              });
               await recordIdentityEvent(atx, opts.clock, {
                 tenantId,
                 writeId: req.idempotencyKey,
@@ -668,6 +767,257 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
       return result.response as unknown as EnrolResponse;
     },
 
+    // ------------------------------------------------------------ invites
+    async inspectInvite(token, source) {
+      if (!perSourceInvite.hit(`inv:${source}`, now())) {
+        throw new IdentityError(429, 'invite_rate_limited', 'too many attempts from this source — wait an hour');
+      }
+      const route = await routeInvite(token);
+      return opts.runner.withTenant(route.tenantId, async (tx) => {
+        const invite = await loadInvite(tx, route.inviteId, route.hash);
+        if (!invite) throw new IdentityError(404, 'invite_unknown', 'that link is not recognised — ask for a new one');
+        if (invite.consumed || invite.expired) inviteGone(invite);
+        if (await tenantClosed(tx)) throw new IdentityError(403, 'tenant_suspended', TENANT_SUSPENDED_MESSAGE);
+        const r = await tx.query<{ legal_name: string; display_name: string; email: string | null }>(
+          `select t.legal_name, u.display_name, u.email
+             from platform.tenant t, app.user_account u
+            where t.id = app.current_tenant() and u.id = $1`,
+          [invite.user_id],
+        );
+        const row = r.rows[0];
+        if (!row) throw new IdentityError(404, 'invite_unknown', 'that link is not recognised — ask for a new one');
+        return {
+          purpose: invite.purpose,
+          companyName: row.legal_name,
+          displayName: row.display_name,
+          emailMasked: maskEmail(row.email),
+          expiresAt: new Date(invite.expires_at).toISOString(),
+          device:
+            invite.purpose === 'tenant_owner' && invite.device_label && invite.device_form_factor
+              ? { label: invite.device_label, formFactor: invite.device_form_factor }
+              : null,
+        };
+      });
+    },
+
+    async enrolByInvite(req, proof, source) {
+      if (!perSource.hit(`src:${source}`, now())) {
+        throw new IdentityError(429, 'enrolment_rate_limited', 'too many enrolment attempts from this source — wait an hour');
+      }
+      // The proof must come from the key being registered, as for a code.
+      const registering = await calculateJwkThumbprint(req.publicJwk, 'sha256');
+      if (registering !== proof.jkt) {
+        throw new IdentityError(400, 'enrolment_key_mismatch', 'the DPoP proof was not signed by the key being enrolled');
+      }
+      const route = await routeInvite(req.token);
+      const tenantId = route.tenantId;
+      if (!perTenant.hit(`tenant:${tenantId}`, now())) {
+        throw new IdentityError(429, 'enrolment_rate_limited', 'too many enrolments for this business this hour');
+      }
+      await refuseIfTenantClosed(tenantId);
+
+      const pre = await opts.runner.withTenant(tenantId, async (tx) => {
+        const invite = await loadInvite(tx, route.inviteId, route.hash);
+        // A staff link never enrols a device; it answers exactly as an unknown one.
+        if (!invite || invite.purpose !== 'tenant_owner') return null;
+        const retry = await tx.query(`select 1 from app.write_log where id = $1`, [req.idempotencyKey]);
+        return { invite, isRetry: retry.rows.length > 0 };
+      });
+      if (!pre) throw new IdentityError(404, 'invite_unknown', 'that link is not recognised — ask for a new one');
+      // A retry of the SAME request (the response was lost) replays below; any
+      // other use of a spent or lapsed link is refused here.
+      if (!pre.isRetry && (pre.invite.consumed || pre.invite.expired)) inviteGone(pre.invite);
+
+      const invite = pre.invite;
+      const deviceId = deterministicUuid(req.idempotencyKey, 'device');
+      const result = await runIdempotent<JsonValue>(
+        { runner: opts.runner, clock: opts.clock },
+        // The device enrols under the authority of the person the link names:
+        // the owner is `enrolled_by`, and the write's user.
+        { tenantId, userId: invite.user_id, deviceId },
+        { op: 'device.enrol', idempotencyKey: req.idempotencyKey, locationId: invite.device_location_id },
+        { jkt: proof.jkt, inviteId: invite.id, appVersion: req.appVersion ?? null },
+        async (tx) => {
+          // THE ONE-TIME INVARIANT. Two people opening the link at once
+          // serialise here, and the second finds a device (or a spent link).
+          await tx.query(
+            `select pg_advisory_xact_lock(hashtextextended('erp:first-device:' || app.current_tenant()::text, 0))`,
+          );
+          const live = await tx.query<{ consumed: boolean; expired: boolean; devices: string; ok_location: boolean }>(
+            `select (i.consumed_at is not null) as consumed,
+                    (i.expires_at <= transaction_timestamp()) as expired,
+                    (select count(*) from app.device)::text as devices,
+                    (i.device_location_id is null or exists (
+                       select 1 from app.location l
+                        where l.id = i.device_location_id and l.deleted_at is null and l.is_active)) as ok_location
+               from app.account_invite i where i.id = $1 for update`,
+            [invite.id],
+          );
+          const row = live.rows[0];
+          if (!row) throw new IdentityError(404, 'invite_unknown', 'that link is not recognised — ask for a new one');
+          if (row.consumed || Number(row.devices) > 0) {
+            throw new IdentityError(409, 'invite_used', 'that link has already been used — ask for a new one');
+          }
+          if (row.expired) throw new IdentityError(410, 'invite_expired', 'that link has expired — ask for a new one');
+          if (!row.ok_location) {
+            throw new IdentityError(409, 'enrolment_location_inactive', 'the location this link names is no longer active');
+          }
+          const response: EnrolResponse = {
+            deviceId,
+            tenantId,
+            label: invite.device_label!,
+            formFactor: invite.device_form_factor!,
+            locationIds: invite.device_location_id === null ? [] : [invite.device_location_id],
+          };
+          return {
+            response: response as unknown as JsonValue,
+            apply: async (atx) => {
+              // Redeemed BEFORE the device exists, so the device trigger
+              // (0036) finds no live owner link left to supersede.
+              await atx.query(
+                `update app.account_invite
+                    set consumed_at = transaction_timestamp(), outcome = 'redeemed', device_id = $2,
+                        updated_at = transaction_timestamp()
+                  where id = $1`,
+                [invite.id, deviceId],
+              );
+              await insertEnrolledDevice(atx, {
+                tenantId,
+                deviceId,
+                writeId: req.idempotencyKey,
+                label: invite.device_label!,
+                formFactor: invite.device_form_factor!,
+                publicJwk: req.publicJwk,
+                jkt: proof.jkt,
+                enrolledBy: invite.user_id,
+                enrolmentCodeId: null,
+                appVersion: req.appVersion ?? null,
+                locationId: invite.device_location_id,
+              });
+              await recordIdentityEvent(atx, opts.clock, {
+                tenantId,
+                writeId: req.idempotencyKey,
+                eventClass: 'write',
+                actorKind: 'device',
+                actorUserId: invite.user_id,
+                actorDeviceId: deviceId,
+                action: 'device.enrol',
+                permissionUsed: 'admin.device.enrol',
+                subjectTable: 'device',
+                subjectId: deviceId,
+                after: {
+                  label: invite.device_label,
+                  formFactor: invite.device_form_factor,
+                  jkt: proof.jkt,
+                  locationId: invite.device_location_id,
+                  accountInviteId: invite.id,
+                },
+              });
+            },
+          };
+        },
+      ).catch((err: unknown) => {
+        if (err instanceof IdentityError) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/device_key_route_pkey|device_jkt_uq/.test(msg)) {
+          throw new IdentityError(409, 'device_key_already_enrolled', 'this device key is already enrolled — generate a new one');
+        }
+        throw err;
+      });
+      return result.response as unknown as EnrolResponse;
+    },
+
+    async acceptStaffInvite(token, source) {
+      if (!perSourceInvite.hit(`inv:${source}`, now())) {
+        throw new IdentityError(429, 'invite_rate_limited', 'too many attempts from this source — wait an hour');
+      }
+      const idp = opts.idp;
+      if (!idp) throw new IdentityError(503, 'idp_not_configured', 'account set-up is not configured on this server');
+      const route = await routeInvite(token);
+      const tenantId = route.tenantId;
+      await refuseIfTenantClosed(tenantId);
+
+      // Claim the link first, in its own unit of work, so two taps cannot both
+      // draw a set-up code. If the IdP then fails, the claim is undone.
+      const claimed = await opts.runner.withTenant(tenantId, async (tx) => {
+        const invite = await loadInvite(tx, route.inviteId, route.hash);
+        if (!invite || invite.purpose !== 'staff') return { kind: 'unknown' } as const;
+        if (invite.consumed || invite.expired) return { kind: 'gone', invite } as const;
+        const u = await tx.query<{ subject_issuer: string | null; subject_ref: string | null; status: string; signed_in: boolean }>(
+          `select u.subject_issuer, u.subject_ref, u.status,
+                  exists (select 1 from app.device_session s where s.user_id = u.id) as signed_in
+             from app.user_account u where u.id = $1 and u.deleted_at is null`,
+          [invite.user_id],
+        );
+        const user = u.rows[0];
+        if (!user || user.status !== 'ACTIVE' || !user.subject_ref || user.subject_issuer !== idp.issuer) {
+          return { kind: 'not_applicable' } as const;
+        }
+        if (user.signed_in) return { kind: 'already_set_up' } as const;
+        const upd = await tx.query(
+          `update app.account_invite
+              set consumed_at = transaction_timestamp(), outcome = 'redeemed', updated_at = transaction_timestamp()
+            where id = $1 and consumed_at is null returning id`,
+          [invite.id],
+        );
+        if (upd.rows.length === 0) return { kind: 'gone', invite: { consumed: true, expired: false } } as const;
+        const w = await serverWrite(tx, opts.clock, { tenantId, op: 'account_invite.accept', userId: invite.user_id });
+        await recordIdentityEvent(tx, opts.clock, {
+          tenantId,
+          writeId: w,
+          eventClass: 'write',
+          actorKind: 'user',
+          actorUserId: invite.user_id,
+          action: 'account_invite.accept',
+          subjectTable: 'account_invite',
+          subjectId: invite.id,
+        });
+        return { kind: 'claimed', inviteId: invite.id, subject: user.subject_ref } as const;
+      });
+      switch (claimed.kind) {
+        case 'unknown':
+          throw new IdentityError(404, 'invite_unknown', 'that link is not recognised — ask for a new one');
+        case 'gone':
+          return inviteGone(claimed.invite);
+        case 'not_applicable':
+          throw new IdentityError(409, 'invite_not_applicable', 'this link cannot set up a sign-in — ask your administrator for a new one');
+        case 'already_set_up':
+          throw new IdentityError(409, 'account_already_set_up', 'this person has already set up their sign-in — sign in instead');
+        case 'claimed':
+          break;
+      }
+
+      const release = async (): Promise<void> => {
+        await opts.runner.withTenant(tenantId, (tx) =>
+          tx.query(
+            `update app.account_invite set consumed_at = null, outcome = null, updated_at = transaction_timestamp()
+              where id = $1 and outcome = 'redeemed'`,
+            [claimed.inviteId],
+          ),
+        );
+      };
+      try {
+        const person = await idp.getUser(claimed.subject);
+        if (person?.hasPassword) {
+          await release();
+          throw new IdentityError(409, 'account_already_set_up', 'this person has already set up their sign-in — sign in instead');
+        }
+        if (!person || !isPlaceholderEmail(person.email)) {
+          // An email identity is set up ONLY from its mailbox (D4 rule 4).
+          await release();
+          throw new IdentityError(409, 'invite_not_applicable', 'this person sets up their sign-in from the email we sent them');
+        }
+        return { setupUrl: await idp.issueSetupLink(claimed.subject) };
+      } catch (err) {
+        if (err instanceof IdentityError) throw err;
+        await release();
+        if (err instanceof IdpUnavailable) {
+          throw new IdentityError(503, 'idp_unavailable', 'the sign-in provider could not be reached — try again');
+        }
+        throw new IdentityError(409, 'invite_not_applicable', 'this link cannot set up a sign-in — ask your administrator for a new one');
+      }
+    },
+
     // -------------------------------------------------------------- sign in
     async signIn(req, proof) {
       if (!opts.oidc) throw new IdentityError(503, 'oidc_not_configured', 'sign-in is not configured on this server');
@@ -677,6 +1027,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
       }
       const { tenantId, device } = await resolveProvenDevice(proof);
       await refuseUnlessActive(tenantId, device);
+      await refuseIfTenantClosed(tenantId);
 
       // Only an ENROLLED, ACTIVE device gets as far as the IdP: the API is not
       // an open relay to the token endpoint.
@@ -790,6 +1141,7 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
       }
       const { tenantId, device } = await resolveProvenDevice(proof);
       await refuseUnlessActive(tenantId, device);
+      await refuseIfTenantClosed(tenantId);
       const presented = sha256(secret);
       const next = newRefreshSecret();
 
@@ -939,6 +1291,8 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
         }
         case 'suspended':
           throw new IdentityError(403, 'device_suspended', 'this device is suspended');
+        case 'tenant_closed':
+          throw new IdentityError(403, 'tenant_suspended', TENANT_SUSPENDED_MESSAGE);
         case 'session_dead':
           throw new IdentityError(401, 'session_invalid', live.why);
         case 'ok':
@@ -1117,3 +1471,9 @@ export function createIdentityService(opts: IdentityServiceOptions): IdentitySer
 }
 
 export const ENROLMENT_TTL_S = ENROLMENT_CODE_TTL_S;
+
+/** Registry statuses in which nobody signs in, refreshes or enrols. */
+export const INVITE_PER_SOURCE_PER_HOUR = 60;
+const TENANT_CLOSED: ReadonlySet<string> = new Set(['suspended', 'offboarded', 'abandoned']);
+export const TENANT_SUSPENDED_MESSAGE =
+  'this business’s account is suspended — nothing on this device is lost; contact support';

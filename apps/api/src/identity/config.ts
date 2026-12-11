@@ -39,6 +39,7 @@ import { generatePrivateJwk, keyRingFromJwks, parseJwksEnv, type KeyRing } from 
 import { leasePolicy } from './lease.js';
 import { DEFAULT_ID_TOKEN_ALGS, createIdTokenVerifier, type OidcConfig } from './oidc.js';
 import { createIdentityService, type IdentityService } from './service.js';
+import type { IdpAdminClient } from './idp/types.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -49,6 +50,10 @@ export interface IdentityEnvResult {
   readonly publicUrl: string;
   readonly issuer: string;
   readonly oidcConfigured: boolean;
+  /** The token signing ring — the operator plane mints its own audience with it. */
+  readonly signing: KeyRing;
+  /** The tenant OIDC client's config; the operator client reuses issuer, algs and namespace. */
+  readonly oidcConfig: OidcConfig | undefined;
 }
 
 function isProduction(env: Env): boolean {
@@ -76,7 +81,7 @@ async function loadRing(env: Env, name: string, devFile: string | undefined, dev
 
 export async function identityFromEnv(
   env: Env,
-  deps: { runner: TenantRunner; preTenant: PreTenantRunner; clock: HlcClock },
+  deps: { runner: TenantRunner; preTenant: PreTenantRunner; clock: HlcClock; idp?: IdpAdminClient | undefined },
   devDefaults: { issuer: string; keysFile?: string } = { issuer: 'http://localhost:3001' },
 ): Promise<IdentityEnvResult> {
   const prod = isProduction(env);
@@ -130,8 +135,17 @@ export async function identityFromEnv(
     leaseKeys,
     leasePolicy: policy,
     oidc,
+    idp: deps.idp,
   });
-  return { identity, devJwtSecret: prod ? undefined : devJwtSecret ?? 'dev-secret-change-me', publicUrl, issuer, oidcConfigured: oidc !== undefined };
+  return {
+    identity,
+    devJwtSecret: prod ? undefined : devJwtSecret ?? 'dev-secret-change-me',
+    publicUrl,
+    issuer,
+    oidcConfigured: oidc !== undefined,
+    signing,
+    oidcConfig: oidc?.config,
+  };
 }
 
 /** An optional absolute URL from the environment; a malformed one refuses to start. */

@@ -16,6 +16,7 @@ import { SignJWT, importPKCS8 } from 'jose';
 import { isPlaceholderEmail, placeholderEmail } from './link.js';
 import {
   IdpConflict,
+  IdpRefused,
   IdpUnavailable,
   type CreateHumanInput,
   type IdpAdminClient,
@@ -192,6 +193,31 @@ export function createZitadelIdp(opts: ZitadelOptions): IdpAdminClient {
       await call('POST', `/v2/users/${encodeURIComponent(subject)}/invite_code`, {
         sendCode: { applicationName: opts.applicationName },
       });
+    },
+    async issueSetupLink(subject) {
+      const { json } = await call<{ user?: ZUser }>('GET', `/v2/users/${encodeURIComponent(subject)}`);
+      const u = json?.user;
+      if (!u?.userId || !u.human) throw new IdpUnavailable('identity provider has no such person', 404);
+      if (!isPlaceholderEmail(u.human.email?.email?.toLowerCase() ?? null)) {
+        throw new IdpRefused('a person with an email sets up from the invitation sent to their mailbox');
+      }
+      // returnCode: the code comes back to us instead of being emailed — to
+      // a `.invalid` address it could never be delivered anyway.
+      const created = await call<{ inviteCode?: string }>(
+        'POST',
+        `/v2/users/${encodeURIComponent(subject)}/invite_code`,
+        { returnCode: {} },
+      );
+      const code = created.json?.inviteCode;
+      if (typeof code !== 'string' || code.length === 0) throw new IdpUnavailable('identity provider returned no set-up code');
+      // Zitadel's hosted invitation page (login v1: /ui/login/user/invite),
+      // on the issuer's host — the same page an emailed invitation opens.
+      const url = new URL(`${issuer.replace(/\/$/, '')}/ui/login/user/invite`);
+      url.searchParams.set('userID', u.userId);
+      url.searchParams.set('loginname', u.username ?? '');
+      url.searchParams.set('code', code);
+      url.searchParams.set('orgID', opts.orgId);
+      return url.toString();
     },
     async deactivate(subject) {
       const u = await getUser(subject);

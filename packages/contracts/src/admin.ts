@@ -85,6 +85,14 @@ export const setUserStatusInput = z
   .strict();
 export type SetUserStatusInput = z.input<typeof setUserStatusInput>;
 
+/**
+ * A fresh set-up link for a person with no email who has never signed in.
+ * No idempotency envelope: every call is a new link superseding the last,
+ * and the token is never stored where a replay could return it.
+ */
+export const reissueUserInviteInput = z.object({ userId: zUuid }).strict();
+export type ReissueUserInviteInput = z.input<typeof reissueUserInviteInput>;
+
 export const assignRoleInput = z
   .object({
     ...mutationEnvelope,

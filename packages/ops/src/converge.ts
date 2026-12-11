@@ -21,7 +21,9 @@
  *                   `erp_meta.schema_migrations` for /readyz. No platform
  *                   writes at all.
  *   erp_operator    the API's operator plane (tenant lifecycle). Writes
- *                   `platform.tenant` / `platform.tenant_database` only.
+ *                   `platform.tenant` / `platform.tenant_database` (one row
+ *                   at a time, under the tenant GUC — it is NOBYPASSRLS) and
+ *                   appends `platform.operator_audit`.
  *                   Configured only when an operator needs it.
  *   erp_jobs        the scheduled-job runner. Member of app_user; writes its
  *                   own bookkeeping (`platform.job_run`, `platform.ops_alert`).
@@ -147,6 +149,13 @@ begin
     grant select, insert, update on platform.tenant to erp_operator;
     grant select, insert on platform.tenant_database to erp_operator;
     grant select on platform.jurisdiction, platform.tax_code, platform.tax_rate to erp_operator;
+    -- 0036: the operator's own audit trail (append-only by trigger) and the
+    -- tenant directory, which is counts only. Registry rows are reached one
+    -- at a time with that tenant in the GUC — erp_operator is NOBYPASSRLS.
+    if to_regclass('platform.operator_audit') is not null then
+      grant select, insert on platform.operator_audit to erp_operator;
+      grant execute on function platform.tenant_ops_summary() to erp_operator;
+    end if;
   end if;
 
   if exists (select 1 from pg_roles where rolname = 'erp_jobs') then

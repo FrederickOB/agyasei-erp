@@ -46,6 +46,7 @@ import {
   revokeDeviceInput,
   setDeviceScopeInput,
   setDeviceStatusInput,
+  reissueUserInviteInput,
   setUserStatusInput,
   updateRoleInput,
   updateUserInput,
@@ -53,6 +54,7 @@ import {
 import type { Queryable } from '../db.js';
 import { recordIdentityEvent } from '../identity/audit.js';
 import { IdpLinkFailed, linkOrCreateIdentity } from '../identity/idp/link.js';
+import { issueStaffInvite } from '../identity/invite.js';
 import {
   ENROLMENT_CODE_TTL_S,
   displayEnrolmentCode,
@@ -61,7 +63,7 @@ import {
 } from '../identity/enrolment-code.js';
 import { runIdempotent, writeAlreadyRecorded, type JsonValue } from '../pipeline.js';
 import { DENY, permissionState, type PermissionState } from '../permissions.js';
-import { router, tenantProcedure, type Context } from '../trpc.js';
+import { router, tenantProcedure, type ApiDeps, type Context } from '../trpc.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -498,7 +500,49 @@ export const adminRouter = router({
           };
         },
       );
-      return result.response as { userId: string };
+      const { userId } = result.response as { userId: string };
+      // A person with no email of their own gets a set-up link from this
+      // admin instead (D4). Whether an email was given is something the
+      // caller already knows, so the link says nothing about other tenants.
+      // The token is issued in its own transaction, never stored in the
+      // write's replayable response: a retry issues a fresh link.
+      const setupLink =
+        idp && input.subjectRef === undefined && email === null && subjectRef !== null
+          ? await issueStaffSetupLink(ctx, userId)
+          : null;
+      return { userId, setupLink };
+    }),
+
+    /**
+     * A fresh set-up link for a person who has never signed in and has no
+     * email of their own. Supersedes the last. Email identities never get one:
+     * their set-up code goes only to their mailbox (D4).
+     */
+    reissueInvite: adminProcedure.input(reissueUserInviteInput).mutation(async ({ ctx, input }) => {
+      ctx.permissions.requireTenantWide('admin.user.manage');
+      const idp = ctx.deps.idp;
+      if (!idp) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'no identity provider is configured on this server' });
+      if (!ctx.deps.publicWebUrl) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'set-up links are not configured on this server (PUBLIC_WEB_URL)' });
+      }
+      const eligible = await ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        const r = await tx.query<{ status: string; subject_issuer: string | null; email: string | null; ever: boolean }>(
+          `select u.status, u.subject_issuer, u.email,
+                  exists (select 1 from app.device_session s where s.user_id = u.id) as ever
+             from app.user_account u where u.id = $1 and u.deleted_at is null`,
+          [input.userId],
+        );
+        const u = r.rows[0];
+        if (!u) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such user' });
+        if (u.status !== 'ACTIVE') return 'this person is not active';
+        if (u.subject_issuer !== idp.issuer) return 'this person has no sign-in at the identity provider yet';
+        if (u.email !== null) return 'this person sets up their sign-in from the email the identity provider sent them';
+        if (u.ever) return 'this person has already signed in — they reset their own sign-in from the sign-in page';
+        return null;
+      });
+      if (eligible !== null) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: eligible });
+      const setupLink = await issueStaffSetupLink(ctx, input.userId);
+      return { userId: input.userId, setupLink };
     }),
 
     update: adminProcedure.input(updateUserInput).mutation(async ({ ctx, input }) => {
@@ -1262,4 +1306,24 @@ async function validateCodes(tx: Queryable, codes: readonly string[]): Promise<v
   if (unknown.length > 0) {
     forbid(DENY.unknownCode, `not in the platform catalogue: ${unknown.join(', ')}`);
   }
+}
+
+/** Issue a staff set-up link in its own transaction. Null when PUBLIC_WEB_URL is not configured. */
+async function issueStaffSetupLink(
+  ctx: { deps: ApiDeps; identity: { tenantId: string; userId: string } },
+  userId: string,
+): Promise<{ url: string; expiresAt: string } | null> {
+  const base = ctx.deps.publicWebUrl;
+  if (!base) return null;
+  const issued = await ctx.deps.runner.withTenant(ctx.identity.tenantId, (tx: Queryable) =>
+    issueStaffInvite(tx, ctx.deps.clock, {
+      tenantId: ctx.identity.tenantId,
+      userId,
+      issuedBy: { kind: 'user', ref: ctx.identity.userId },
+    }),
+  );
+  return {
+    url: `${base.endsWith('/') ? base.slice(0, -1) : base}/invite?token=${issued.token}`,
+    expiresAt: new Date(issued.expiresAt).toISOString(),
+  };
 }

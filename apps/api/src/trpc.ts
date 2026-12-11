@@ -39,6 +39,12 @@ export interface ApiDeps {
    * id and an outcome — never an email, a name or a provider body.
    */
   idpLog?: ((event: IdpEvent) => void) | undefined;
+  /**
+   * The PWA's public origin (PUBLIC_WEB_URL). Set-up links for staff with no
+   * email of their own point at `${publicWebUrl}/invite?token=…`. Unset → no
+   * link is issued (the person is created; an admin reissues one later).
+   */
+  publicWebUrl?: string | undefined;
 }
 
 export interface IdpEvent {

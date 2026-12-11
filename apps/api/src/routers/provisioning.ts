@@ -13,6 +13,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { uuidv7 } from '@erp/db';
 import { TEMPLATE_ID, applySequenceCounters, applyTemplate, applyTenant1Locations } from '@erp/db/seed';
+import { activateTenantTx, activationReadiness, inTenantRegistry, loadRegistryRow } from '../operator/registry.js';
 import { operatorProcedure, router, tenantProcedure } from '../trpc.js';
 import { zUuid } from '../wire.js';
 
@@ -42,7 +43,9 @@ export const provisioningRouter = router({
     const admin = ctx.deps.admin;
     if (!admin) throw new TRPCError({ code: 'FORBIDDEN', message: 'operator plane not configured' });
     const tenantId = input.tenantId ?? uuidv7();
-    await admin.run(async (tx) => {
+    // One registry row, under its own GUC: works for a NOBYPASSRLS operator
+    // role as well as the superuser (operator/registry.ts).
+    await inTenantRegistry(admin, tenantId, async (tx) => {
       const jur = await tx.query<{ code: string }>(
         'select code from platform.jurisdiction where code = $1',
         [input.jurisdictionCode],
@@ -99,52 +102,15 @@ export const provisioningRouter = router({
    * a trading counter down over a configuration gap, which is the pattern
    * CLAUDE.md §2.2 rejects everywhere else. Blocking ACTIVATION stops the
    * problem before anybody trades, which is when it is cheap.
+   *
+   * The implementation is shared with the operator console (operator/registry.ts).
    */
   activateTenant: operatorProcedure
     .input(z.object({ tenantId: zUuid }).strict())
     .mutation(async ({ ctx, input }) => {
       const admin = ctx.deps.admin;
       if (!admin) throw new TRPCError({ code: 'FORBIDDEN', message: 'operator plane not configured' });
-
-      return admin.run(async (tx) => {
-        const found = await tx.query<{ status: string; jurisdiction_code: string }>(
-          `select status, jurisdiction_code from platform.tenant where id = $1`,
-          [input.tenantId],
-        );
-        const tenant = found.rows[0];
-        if (!tenant) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such tenant' });
-        if (tenant.status === 'active') {
-          return { tenantId: input.tenantId, status: 'active' as const, alreadyActive: true };
-        }
-
-        const unconfirmed = await tx.query<{ tax_code: string; effective: string }>(
-          `select tax_code, effective::text
-             from platform.tax_rate
-            where jurisdiction_code = $1
-              and upper_inf(effective)
-              and confirmed_by is null
-            order by tax_code`,
-          [tenant.jurisdiction_code],
-        );
-        if (unconfirmed.rows.length > 0) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message:
-              `TAX_RATES_UNCONFIRMED: ${unconfirmed.rows.length} tax rate(s) in force for ` +
-              `${tenant.jurisdiction_code} carry no confirmation from a qualified practitioner ` +
-              `(${unconfirmed.rows.map((r) => r.tax_code).join(', ')}). CLAUDE.md §2.8 makes that ` +
-              `review blocking: a tenant may not trade under rates nobody has attested to.`,
-          });
-        }
-
-        await tx.query(
-          `update platform.tenant
-              set status = 'active', activated_at = transaction_timestamp()
-            where id = $1`,
-          [input.tenantId],
-        );
-        return { tenantId: input.tenantId, status: 'active' as const, alreadyActive: false };
-      });
+      return inTenantRegistry(admin, input.tenantId, (tx) => activateTenantTx(tx, input.tenantId));
     }),
 
   /**
@@ -157,26 +123,15 @@ export const provisioningRouter = router({
     .query(async ({ ctx, input }) => {
       const admin = ctx.deps.admin;
       if (!admin) throw new TRPCError({ code: 'FORBIDDEN', message: 'operator plane not configured' });
-      return admin.run(async (tx) => {
-        const found = await tx.query<{ status: string; jurisdiction_code: string }>(
-          `select status, jurisdiction_code from platform.tenant where id = $1`,
-          [input.tenantId],
-        );
-        const tenant = found.rows[0];
+      return inTenantRegistry(admin, input.tenantId, async (tx) => {
+        const tenant = await loadRegistryRow(tx, input.tenantId);
         if (!tenant) throw new TRPCError({ code: 'NOT_FOUND', message: 'no such tenant' });
-        const rates = await tx.query<{ tax_code: string; confirmed_by: string | null }>(
-          `select tax_code, confirmed_by from platform.tax_rate
-            where jurisdiction_code = $1 and upper_inf(effective) order by tax_code`,
-          [tenant.jurisdiction_code],
-        );
-        const unconfirmed = rates.rows.filter((r) => r.confirmed_by === null).map((r) => r.tax_code);
+        const readiness = await activationReadiness(tx, tenant.jurisdiction_code);
         return {
           tenantId: input.tenantId,
           status: tenant.status,
           jurisdictionCode: tenant.jurisdiction_code,
-          ratesInForce: rates.rows.length,
-          unconfirmedTaxCodes: unconfirmed,
-          canActivate: unconfirmed.length === 0,
+          ...readiness,
         };
       });
     }),

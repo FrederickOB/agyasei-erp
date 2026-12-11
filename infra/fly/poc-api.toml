@@ -47,7 +47,9 @@ kill_timeout = "30s"             # > SHUTDOWN_GRACE_MS + 5 s, combined.js's own 
   LOG_LEVEL = "info"
   SHUTDOWN_GRACE_MS = "20000"
   DB_POOL_MAX = "5"              # Supabase Free's pooler has few connections
-  RATE_LIMIT_PATHS = "/sync/token,/auth,/enrol"
+  RATE_LIMIT_PATHS = "/sync/token,/auth,/enrol,/invite,/onboard,/operator/session"
+  # The PWA's origin: onboarding and staff set-up links point here (PR C).
+  PUBLIC_WEB_URL = "https://erp-poc-web.onrender.com"
   # The public origin. ERP_TOKEN_ISSUER keeps the trailing slash; ERP_PUBLIC_URL
   # (the DPoP htu base) does not.
   ERP_TOKEN_ISSUER = "https://agyasei-api.fly.dev/"

@@ -24,10 +24,12 @@ import { loadApiConfig } from './config.js';
 import { createMemoryPolicyStore } from './credit-policy.js';
 import { idpFromEnv } from './identity/idp/config.js';
 import { identityFromEnv, type IdentityEnvResult } from './identity/config.js';
+import { operatorPlaneFromEnv, publicWebUrlFromEnv } from './operator/config.js';
 import { productionLoggerOptions } from './logging.js';
 import { createPgRunners } from './pg-runner.js';
 import { readinessCheck } from './readiness.js';
 import { buildServer } from './server.js';
+import type { IdpEvent } from './trpc.js';
 
 function fail(message: string): never {
   process.stderr.write(`${JSON.stringify({ level: 'fatal', time: new Date().toISOString(), msg: message })}\n`);
@@ -64,14 +66,6 @@ const runners = createPgRunners(cfg.DATABASE_URL, {
 // A fresh HLC node per process: two machines never share a node id.
 const clock = createHlcClock(randomHlcNode());
 
-let auth: IdentityEnvResult;
-try {
-  auth = await identityFromEnv(process.env, { runner: runners.runner, preTenant: runners.preTenant, clock });
-} catch (err) {
-  // The messages name variables, never values (identity/config.ts).
-  fail(`identity configuration: ${err instanceof Error ? err.message : 'invalid'}`);
-}
-
 // The IdP admin client (identity/idp/config.ts): optional, but refuses to
 // start half-configured. Messages name variables, never values.
 let idp: ReturnType<typeof idpFromEnv>;
@@ -81,11 +75,44 @@ try {
   fail(`identity provider configuration: ${err instanceof Error ? err.message : 'invalid'}`);
 }
 
+let auth: IdentityEnvResult;
+try {
+  auth = await identityFromEnv(process.env, { runner: runners.runner, preTenant: runners.preTenant, clock, idp });
+} catch (err) {
+  // The messages name variables, never values (identity/config.ts).
+  fail(`identity configuration: ${err instanceof Error ? err.message : 'invalid'}`);
+}
+
 // Bundled: dist/bin/main.js → dist/migrations (MIGRATIONS_DIR resolves there
 // by itself). From source: packages/db/migrations.
 const migrationsDir = cfg.MIGRATIONS_DIR ?? MIGRATIONS_DIR;
 if (!existsSync(migrationsDir)) fail(`migrations directory not found: ${migrationsDir}`);
 const expected = (await listMigrationFiles(migrationsDir)).map((f) => f.filename);
+
+// Tenant, user id and an outcome only — never an email, a name or a body.
+const idpLog = (e: IdpEvent): void => {
+  process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'idp', ...e })}\n`);
+};
+
+// The operator plane (operator/config.ts): off unless OPERATOR_SUBJECTS names
+// someone; refuses to start half-configured.
+let operator: ReturnType<typeof operatorPlaneFromEnv>;
+try {
+  operator = operatorPlaneFromEnv(process.env, {
+    issuer: auth.issuer,
+    signing: auth.signing,
+    oidcConfig: auth.oidcConfig,
+    admin: runners.admin,
+    runner: runners.runner,
+    clock,
+    idp,
+    idpLog,
+    // Outcome and reason code only; the operator's subject on success.
+    onEvent: (e) => process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'operator', ...e })}\n`),
+  });
+} catch (err) {
+  fail(`operator plane configuration: ${err instanceof Error ? err.message : 'invalid'}`);
+}
 
 const app = await buildServer({
   deps: {
@@ -96,9 +123,11 @@ const app = await buildServer({
     policyStore: createMemoryPolicyStore(),
     idp,
     // Tenant, user id and an outcome only — never an email, a name or a body.
-    idpLog: (e) => process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'idp', ...e })}\n`),
+    idpLog,
+    publicWebUrl: publicWebUrlFromEnv(process.env),
   },
   identity: auth.identity,
+  operator,
   publicUrl: auth.publicUrl,
   // Undefined whenever NODE_ENV=production: the HS256 dev path does not exist there.
   jwtSecret: auth.devJwtSecret,
@@ -148,7 +177,8 @@ app.log.info(
   {
     build: cfg.ERP_BUILD,
     migrations_expected: expected.length,
-    operator_plane: runners.admin !== undefined,
+    operator_plane: operator !== undefined,
+    operator_db: runners.admin !== undefined,
     token_issuer: auth.issuer,
     oidc: auth.oidcConfigured,
     dev_bearer: auth.devJwtSecret !== undefined,

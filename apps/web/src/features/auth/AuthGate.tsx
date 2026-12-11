@@ -1,7 +1,11 @@
 /**
  * The device-path front door (02-security §2.7; 08 §8.1 gate 3).
  *
- *   not enrolled     → enter the one-time code from the back office
+ *   not enrolled     → enter the one-time code from the back office — or,
+ *                      from the owner's onboarding link (/onboard), set up
+ *                      the business's first device with no code at all
+ *   a staff link     → (/invite) hand over to the sign-in service's own
+ *                      set-up page; works on any device, enrolled or not
  *   nobody signed in → choose who you are and enter your PIN — or sign in
  *                      online through the identity provider (first time on
  *                      this tablet, or after too many wrong PINs)
@@ -13,9 +17,11 @@
  * staff member does with a stuck till is log out, and the day's sales must not
  * go with it." Every screen here works at 360 px, one-handed, on a tablet.
  */
+import type { InviteInspectResponse } from '@erp/contracts';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { AuthPhase, DeviceAuth } from '../../data/auth/device-auth';
 import { AuthError } from '../../data/auth/device-auth';
+import { acceptInvite, inspectInvite, takeInviteLink, type InviteLink } from '../../data/auth/invite';
 import { describeRemaining } from '../../data/auth/lease';
 import { PIN_LENGTH, isValidPin } from '../../data/auth/pin';
 import { Icon } from '../../ui/Icon';
@@ -44,6 +50,23 @@ function messageOf(err: unknown): string {
         return 'The sign-in service could not be reached. Check the connection and try again.';
       case 'device_revoked':
         return 'This device has been withdrawn from service.';
+      case 'invite_unknown':
+        return 'That link is not recognised. Ask whoever sent it for a new one.';
+      case 'invite_used':
+        return 'That link has already been used. Ask whoever sent it for a new one.';
+      case 'invite_expired':
+        return 'That link has expired (links last 72 hours). Ask whoever sent it for a new one.';
+      case 'invite_not_applicable':
+        return 'That link cannot be used here. Ask whoever sent it for a new one.';
+      case 'account_already_set_up':
+        return 'Your sign-in is already set up. Sign in on the store’s device instead.';
+      case 'tenant_suspended':
+        return 'This business’s account is suspended. Contact support.';
+      case 'invite_rate_limited':
+        return 'Too many attempts from this connection. Wait an hour, or ask for help.';
+      case 'idp_unavailable':
+      case 'idp_not_configured':
+        return 'The sign-in service could not be reached. Try again in a few minutes.';
       default:
         return err.message;
     }
@@ -312,6 +335,127 @@ export function PinSetupScreen({ auth, displayName }: { readonly auth: DeviceAut
   );
 }
 
+// ---------------------------------------------------------------------------
+// Invite links (PR C)
+// ---------------------------------------------------------------------------
+
+function useInspect(auth: DeviceAuth, token: string): { info: InviteInspectResponse | null; error: string | null } {
+  const [info, setInfo] = useState<InviteInspectResponse | null>(null);
+  const [error, setError] = useState<string | null>(token === '' ? 'That link is incomplete. Open it again from the message it came in.' : null);
+  useEffect(() => {
+    if (token === '') return;
+    inspectInvite(auth.api.url, token, auth.api.fetchFn).then(setInfo, (err: unknown) => setError(messageOf(err)));
+  }, [auth, token]);
+  return { info, error };
+}
+
+function GateError({ message }: { readonly message: string }): ReactNode {
+  return (
+    <p className="device-gate-error" role="alert">
+      <Icon name="alert" size={20} />
+      {message}
+    </p>
+  );
+}
+
+/** The owner's link: this device becomes the business's first. */
+export function OnboardScreen({ auth, token }: { readonly auth: DeviceAuth; readonly token: string }): ReactNode {
+  const { info, error: inspectError } = useInspect(auth, token);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const shown = error ?? inspectError;
+  return (
+    <main className="device-gate">
+      <span className="gate-crest">
+        <Icon name="pin" size={28} />
+      </span>
+      <h1>{info ? `Set up ${info.companyName}` : 'Set up your business'}</h1>
+      {info ? (
+        <>
+          <p className="device-gate-message">
+            Welcome, {info.displayName}. This will be your business’s first device
+            {info.device ? ` — “${info.device.label}”` : ''}. It makes its own key, and the key never leaves it.
+          </p>
+          <p className="device-gate-message">
+            Next you sign in. If you have not yet, open the invitation email from the sign-in service
+            {info.emailMasked ? ` (sent to ${info.emailMasked})` : ''} to choose your password and add an
+            authenticator app.
+          </p>
+          <button
+            type="button"
+            className="primary-action pressable"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError(null);
+              auth
+                .enrolByInvite(token)
+                .catch((err: unknown) => setError(messageOf(err)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            {busy ? 'Setting up…' : 'Set up this device'}
+          </button>
+        </>
+      ) : null}
+      {shown !== null ? <GateError message={shown} /> : null}
+    </main>
+  );
+}
+
+/** A staff link: hand over to the sign-in service's own set-up page. */
+export function InviteScreen({
+  auth,
+  token,
+  onDone,
+}: {
+  readonly auth: DeviceAuth;
+  readonly token: string;
+  readonly onDone: () => void;
+}): ReactNode {
+  const { info, error: inspectError } = useInspect(auth, token);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const shown = error ?? inspectError;
+  return (
+    <main className="device-gate">
+      <span className="gate-crest">
+        <Icon name="live" size={28} />
+      </span>
+      <h1>{info ? `Hello, ${info.displayName}` : 'Set up your sign-in'}</h1>
+      {info ? (
+        <>
+          <p className="device-gate-message">
+            {info.companyName} has made you a sign-in. On the next page — the sign-in service’s own —
+            choose a password and add an authenticator app. Then sign in on the store’s device.
+          </p>
+          <button
+            type="button"
+            className="primary-action pressable"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError(null);
+              acceptInvite(auth.api.url, token, auth.api.fetchFn)
+                .then((url) => window.location.assign(url))
+                .catch((err: unknown) => {
+                  setError(messageOf(err));
+                  setBusy(false);
+                });
+            }}
+          >
+            {busy ? 'Opening…' : 'Choose my password'}
+          </button>
+        </>
+      ) : null}
+      {shown !== null ? <GateError message={shown} /> : null}
+      <button type="button" className="secondary-action pressable" onClick={onDone}>
+        Not now
+      </button>
+    </main>
+  );
+}
+
 export function RevokedScreen({ phase }: { readonly phase: Extract<AuthPhase, { kind: 'revoked' }> }): ReactNode {
   return (
     <main className="device-gate">
@@ -366,6 +510,8 @@ export function AuthGate({
   const [phase, setPhase] = useState<AuthPhase | null>(null);
   const [gate, setGate] = useState<LeaseGate>(ALLOW_ALL);
   const [callbackError, setCallbackError] = useState<{ message: string; accountUrl: string | null } | null>(null);
+  // Read once, then stripped from the address bar (data/auth/invite.ts).
+  const [link, setLink] = useState<InviteLink | null>(() => takeInviteLink(window.location, window.history));
 
   const reload = useCallback(() => {
     void auth.phase().then(setPhase);
@@ -392,8 +538,11 @@ export function AuthGate({
   }, [auth, reload]);
 
   if (phase === null) return null;
+  // A staff link works on any device: it only hands over to the sign-in service.
+  if (link?.kind === 'invite') return <InviteScreen auth={auth} token={link.token} onDone={() => setLink(null)} />;
   switch (phase.kind) {
     case 'unenrolled':
+      if (link?.kind === 'onboard') return <OnboardScreen auth={auth} token={link.token} />;
       return <EnrolScreen auth={auth} />;
     case 'revoked':
       return <RevokedScreen phase={phase} />;

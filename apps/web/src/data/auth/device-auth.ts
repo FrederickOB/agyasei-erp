@@ -183,6 +183,11 @@ export class DeviceAuth {
     return { kind: 'signed-out', device, users: await this.users() };
   }
 
+  /** The API origin and fetch this client talks to — for the invite calls, which need no device key. */
+  get api(): { readonly url: string; readonly fetchFn: typeof fetch } {
+    return { url: this.opts.apiUrl, fetchFn: this.fetchFn };
+  }
+
   /** The unlocked user's session, or null. Synchronous: for request headers and the shell. */
   current(): ActiveSession | null {
     return this.active?.session ?? null;
@@ -202,11 +207,25 @@ export class DeviceAuth {
    * DPoP proof from it so the server knows the key is really ours.
    */
   async enrol(code: string, appVersion?: string): Promise<EnrolResponse> {
+    return this.enrolAt('/auth/enrol', { code }, appVersion);
+  }
+
+  /**
+   * Enrol the business's FIRST device from the owner's onboarding link
+   * (PR C). The same key ceremony as a code: a fresh non-extractable key, a
+   * DPoP proof from it. The link stands in for the code and is consumed in
+   * the same transaction; the tenant comes from the link, never from here.
+   */
+  async enrolByInvite(token: string, appVersion?: string): Promise<EnrolResponse> {
+    return this.enrolAt('/onboard/enrol', { token }, appVersion);
+  }
+
+  private async enrolAt(path: string, credential: Record<string, string>, appVersion?: string): Promise<EnrolResponse> {
     if (await this.device()) throw new AuthError('already_enrolled', 'this device is already enrolled');
     const keyPair = await generateDeviceKeyPair();
     const publicJwk = await exportPublicJwk(keyPair.publicKey);
     const jkt = await jwkThumbprint(publicJwk);
-    const url = `${this.opts.apiUrl}/auth/enrol`;
+    const url = `${this.opts.apiUrl}${path}`;
     const res = await this.fetchFn(url, {
       method: 'POST',
       headers: {
@@ -214,7 +233,7 @@ export class DeviceAuth {
         dpop: await createDpopProof({ privateKey: keyPair.privateKey, publicJwk }, 'POST', url, undefined, this.now()),
       },
       body: JSON.stringify({
-        code,
+        ...credential,
         publicJwk,
         idempotencyKey: crypto.randomUUID(),
         ...(appVersion ? { appVersion } : {}),

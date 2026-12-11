@@ -13,6 +13,7 @@ import {
   exportJWK,
   generateKeyPair,
   type JWK,
+  type JWTVerifyGetKey,
   type KeyLike,
 } from 'jose';
 import { randomBytes } from 'node:crypto';
@@ -20,7 +21,8 @@ import { uuidv7 } from '@erp/db';
 import { preTenantRunnerFrom } from '../src/db.js';
 import { accessTokenHash } from '../src/identity/dpop.js';
 import { generateKeyRing, type KeyRing } from '../src/identity/keys.js';
-import { createIdTokenVerifier, type OidcConfig } from '../src/identity/oidc.js';
+import { createIdTokenVerifier, type OidcConfig, type OidcDiscovery } from '../src/identity/oidc.js';
+import type { OperatorPlane } from '../src/operator/routes.js';
 import { HOUR_MS, createRateLimiter } from '../src/identity/rate-limit.js';
 import { createIdentityService, type IdentityService, type IdentityServiceOptions } from '../src/identity/service.js';
 import { buildServer } from '../src/server.js';
@@ -102,23 +104,32 @@ export interface IdentityRig {
   close(): Promise<void>;
 }
 
+/** What a suite needs to build an operator plane against the rig's test IdP. */
+export interface RigParts {
+  h: ApiHarness;
+  signing: KeyRing;
+  /** The test IdP's public keys and discovery, for a verifier on another client id. */
+  idpKeys: JWTVerifyGetKey;
+  idpDiscovery: OidcDiscovery;
+}
+
 export async function createIdentityRig(
   serviceOverrides: Partial<IdentityServiceOptions> = {},
   oidcOverrides: Partial<Pick<OidcConfig, 'subjectIssuer' | 'accountUrl'>> = {},
+  serverExtras: { operator?: (parts: RigParts) => OperatorPlane } = {},
 ): Promise<IdentityRig> {
   const h = await createApiHarness();
   const { privateKey: idpPrivate, publicKey: idpPublic } = await generateKeyPair('ES256');
   const idpJwk = { ...(await exportJWK(idpPublic)), kid: 'idp-1', alg: 'ES256' };
   const oidcConfig: OidcConfig = { issuer: IDP_ISSUER, clientId: CLIENT_ID, algorithms: ['ES256'], scope: 'openid profile', ...oidcOverrides };
-  const verifier = createIdTokenVerifier(oidcConfig, {
-    keys: createLocalJWKSet({ keys: [idpJwk] }),
-    discovery: {
-      issuer: IDP_ISSUER,
-      authorizationEndpoint: `${IDP_ISSUER}/auth`,
-      tokenEndpoint: `${IDP_ISSUER}/token`,
-      jwksUri: `${IDP_ISSUER}/jwks`,
-    },
-  });
+  const idpKeys = createLocalJWKSet({ keys: [idpJwk] });
+  const idpDiscovery: OidcDiscovery = {
+    issuer: IDP_ISSUER,
+    authorizationEndpoint: `${IDP_ISSUER}/auth`,
+    tokenEndpoint: `${IDP_ISSUER}/token`,
+    jwksUri: `${IDP_ISSUER}/jwks`,
+  };
+  const verifier = createIdTokenVerifier(oidcConfig, { keys: idpKeys, discovery: idpDiscovery });
   const signing = await generateKeyRing('test-signing-1');
   const leaseKeys = await generateKeyRing('test-lease-1');
   const identity = createIdentityService({
@@ -141,6 +152,7 @@ export async function createIdentityRig(
     jwtSecret: JWT_SECRET,
     identity,
     publicUrl: API,
+    operator: serverExtras.operator?.({ h, signing, idpKeys, idpDiscovery }),
   });
 
   async function idToken(

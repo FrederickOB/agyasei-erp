@@ -63,6 +63,13 @@ export const tenant = platformSchema.table('tenant', {
   activatedAt: timestamp('activated_at', { withTimezone: true }),
   suspendedAt: timestamp('suspended_at', { withTimezone: true }),
   offboardedAt: timestamp('offboarded_at', { withTimezone: true }),
+  /** The starter template it was provisioned from (0036). Seed data only — never branched on. */
+  templateId: text('template_id'),
+  suspendReason: text('suspend_reason'),
+  /** The provisioning saga's checkpoints: ids and step names only (0036). */
+  provisioningState: jsonb('provisioning_state').notNull(),
+  /** tenants.provision's idempotency key — a retry resumes (0036). */
+  provisionKey: uuid('provision_key'),
 });
 
 export const tenantDatabase = platformSchema.table('tenant_database', {
@@ -1583,6 +1590,29 @@ export const deviceEnrolmentCode = tenantTable(
 );
 
 /**
+ * Onboarding (tenant_owner) and staff set-up (staff) links (0036). Only the
+ * SHA-256 of the token is stored; lives at most 72 hours. An owner invite
+ * exists only while the tenant has no device (enforced by triggers).
+ */
+export const accountInvite = tenantTable(
+  'account_invite',
+  {
+    tokenHash: bytea('token_hash').notNull(),
+    purpose: text('purpose').notNull(),
+    userId: uuid('user_id').notNull(),
+    deviceLabel: text('device_label'),
+    deviceFormFactor: text('device_form_factor'),
+    deviceLocationId: uuid('device_location_id'),
+    issuedByKind: text('issued_by_kind').notNull(),
+    issuedByRef: text('issued_by_ref').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    outcome: text('outcome'),
+    deviceId: uuid('device_id'),
+  },
+);
+
+/**
  * Per USER per DEVICE session (`sid`). Server-authored security state with a
  * rotating refresh credential — WRITE_ID_EXEMPT (see tenant-table.ts).
  */
@@ -1692,6 +1722,18 @@ export const jobRun = platformSchema.table('job_run', {
   build: text('build'),
   summary: jsonb('summary').notNull(),
   error: text('error'),
+});
+
+/** Every operator-plane act (0036). Append-only; app_user holds nothing. */
+export const operatorAudit = platformSchema.table('operator_audit', {
+  id: uuid('id').primaryKey(),
+  at: timestamp('at', { withTimezone: true }).notNull(),
+  operatorIssuer: text('operator_issuer').notNull(),
+  operatorSubject: text('operator_subject').notNull(),
+  action: text('action').notNull(),
+  /** The tenant the act is ABOUT — not an owner, so not `tenant_id`. */
+  subjectTenantId: uuid('subject_tenant_id'),
+  detail: jsonb('detail').notNull(),
 });
 
 /** Alert lifecycle per key — page once, repeat on schedule, announce resolution. */

@@ -8,9 +8,10 @@
  * Refused when NODE_ENV=production (./config.ts).
  */
 import { uuidv7 } from '@erp/db';
-import { placeholderEmail } from './link.js';
+import { isPlaceholderEmail, placeholderEmail } from './link.js';
 import {
   IdpConflict,
+  IdpRefused,
   IdpUnavailable,
   type CreateHumanInput,
   type IdpAdminClient,
@@ -31,6 +32,8 @@ interface FakeRecord {
 export interface FakeIdp extends IdpAdminClient {
   /** Invitations "emailed", in order: the subject and the address it went to. */
   readonly invites: { subject: string; email: string }[];
+  /** One-time set-up links handed back (tenant-local identities only), in order. */
+  readonly setupLinks: { subject: string; url: string }[];
   /** Test setup: a person who already exists at the IdP. */
   seed(user: { email: string | null; emailVerified: boolean; hasPassword: boolean; username?: string; state?: IdpUserState }): IdpUser;
   /** The person completed their invitation: email proven, password chosen. */
@@ -44,6 +47,7 @@ export interface FakeIdp extends IdpAdminClient {
 export function createFakeIdp(issuer = 'https://idp.fake.test'): FakeIdp {
   const users = new Map<string, FakeRecord>();
   const invites: { subject: string; email: string }[] = [];
+  const setupLinks: { subject: string; url: string }[] = [];
   const calls: string[] = [];
   let down = false;
 
@@ -76,6 +80,7 @@ export function createFakeIdp(issuer = 'https://idp.fake.test'): FakeIdp {
   return {
     issuer,
     invites,
+    setupLinks,
     calls,
     setUnavailable(v) {
       down = v;
@@ -132,6 +137,16 @@ export function createFakeIdp(issuer = 'https://idp.fake.test'): FakeIdp {
       guard('sendInvite');
       const r = must(subject);
       invites.push({ subject, email: r.email });
+    },
+    async issueSetupLink(subject) {
+      guard('issueSetupLink');
+      const r = must(subject);
+      if (!isPlaceholderEmail(r.email)) {
+        throw new IdpRefused('a person with an email sets up from the invitation sent to their mailbox');
+      }
+      const url = `${issuer}/ui/login/user/invite?userID=${encodeURIComponent(subject)}&code=fake-${uuidv7()}`;
+      setupLinks.push({ subject, url });
+      return url;
     },
     async deactivate(subject) {
       guard('deactivate');

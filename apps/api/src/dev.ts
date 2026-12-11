@@ -26,8 +26,10 @@ import { createHlcClock, randomHlcNode } from '@erp/db';
 import { createMemoryPolicyStore } from './credit-policy.js';
 import { idpFromEnv } from './identity/idp/config.js';
 import { identityFromEnv } from './identity/config.js';
+import { operatorPlaneFromEnv, publicWebUrlFromEnv } from './operator/config.js';
 import { createPgRunners } from './pg-runner.js';
 import { buildServer } from './server.js';
+import type { IdpEvent } from './trpc.js';
 
 const DATABASE_URL = process.env.DATABASE_URL ?? 'postgresql://erp:erp_dev@localhost:5433/erp';
 const API_PORT = Number(process.env.API_PORT ?? 3001);
@@ -46,13 +48,30 @@ const { runner, admin, preTenant, close } = createPgRunners(DATABASE_URL);
 // Fresh node id per process: two dev servers never share an HLC node.
 const clock = createHlcClock(randomHlcNode());
 
-const auth = await identityFromEnv(process.env, { runner, preTenant, clock }, {
+// IDP_PROVIDER=fake gives the dev stack an in-memory IdP admin surface.
+const idp = idpFromEnv(process.env);
+
+const auth = await identityFromEnv(process.env, { runner, preTenant, clock, idp }, {
   issuer: `http://localhost:${API_PORT}`,
   keysFile: fileURLToPath(new URL('../.dev-keys.json', import.meta.url)),
 });
 
-// IDP_PROVIDER=fake gives the dev stack an in-memory IdP admin surface.
-const idp = idpFromEnv(process.env);
+// Tenant, user id and an outcome only — never an email, a name or a body.
+const idpLog = (e: IdpEvent): void => {
+  process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'idp', ...e })}\n`);
+};
+
+// Off unless OPERATOR_SUBJECTS names someone (and OIDC is configured).
+const operator = operatorPlaneFromEnv(process.env, {
+  issuer: auth.issuer,
+  signing: auth.signing,
+  oidcConfig: auth.oidcConfig,
+  admin,
+  runner,
+  clock,
+  idp,
+  idpLog,
+});
 
 const app = await buildServer({
   deps: {
@@ -64,8 +83,10 @@ const app = await buildServer({
     policyStore: createMemoryPolicyStore(),
     idp,
     // Tenant, user id and an outcome only — never an email, a name or a body.
-    idpLog: (e) => process.stdout.write(`${JSON.stringify({ level: 'info', time: new Date().toISOString(), msg: 'idp', ...e })}\n`),
+    idpLog,
+    publicWebUrl: publicWebUrlFromEnv(process.env),
   },
+  operator,
   jwtSecret: auth.devJwtSecret,
   identity: auth.identity,
   publicUrl: process.env.ERP_PUBLIC_URL,

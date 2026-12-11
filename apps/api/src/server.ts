@@ -16,6 +16,7 @@ import {
 } from '@trpc/server/adapters/fastify';
 import { authenticateRequest, requestAuth, type ContextOptions } from './context.js';
 import { registerIdentityRoutes } from './identity/routes.js';
+import { registerOperatorRoutes, type OperatorPlane } from './operator/routes.js';
 import { registerRateLimit, type RateLimitOptions } from './rate-limit.js';
 import type { ReadinessResult } from './readiness.js';
 import { appRouter } from './routers/index.js';
@@ -46,6 +47,12 @@ export interface BuildServerOptions extends ContextOptions {
    * which has no origin and needs none).
    */
   corsOrigins?: readonly string[] | undefined;
+  /**
+   * The operator plane (operator/routes.ts). Absent → /operator/* is a 404.
+   * Its own token audience, its own tRPC instance, its own authentication:
+   * the tenant onRequest hook below never sees /operator paths.
+   */
+  operator?: OperatorPlane | undefined;
 }
 
 /** Routes whose identity comes from the request's own DPoP proof, not a token. */
@@ -100,6 +107,8 @@ export async function buildServer(opts: BuildServerOptions): Promise<FastifyInst
     }
     req.erpAuth = outcome;
   });
+
+  if (opts.operator) await registerOperatorRoutes(app, opts.operator, { publicUrl: opts.publicUrl });
 
   await app.register(fastifyTRPCPlugin, {
     prefix: '/trpc',

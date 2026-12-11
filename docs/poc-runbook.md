@@ -327,6 +327,25 @@ nowhere instead: it syncs nothing and works online, like a back-office laptop.
 Then, in the app, as that administrator: **Devices** → issue codes for each tablet (pick its
 outlet); **People** → add staff, linked to their Zitadel user IDs; load opening stock; trade.
 
+### 8a. The new onboarding flow — drill it by 20 December 2026 (decision D2)
+
+Tenant #1 is onboarded through the owner's link, not `poc:setup`. Drill it here first, end to end,
+on a **second** demo company:
+
+1. Do production-runbook §1.9 steps 1–2 against the POC: the operator client at Zitadel, and the
+   four operator variables as Fly secrets. `PUBLIC_WEB_URL` is already in `poc-api.toml`.
+2. Until the console ships (PR E), call `tenants.provision` with the operator token. Use a real
+   mailbox you control as the owner's email, and `timezone: "Africa/Accra"`.
+3. Open the invitation email from Zitadel: set a password and add an authenticator app.
+4. On a laptop that is **not** enrolled, open the onboarding link → **Set up this device** →
+   **Sign in** → choose a PIN. The device is the company's first, homed at head office.
+5. Check: the link now answers "already used"; `tenants.get` shows `ownerInviteState: redeemed`;
+   **People → add** someone with no email returns a set-up link, which opens Zitadel's own page.
+6. Suspend the company: sign-in is refused. Reactivate it: sign-in works again.
+7. Unset the operator variables and redeploy.
+
+If any step fails on the day, fall back to `pnpm poc:setup` (above). It is kept on purpose.
+
 ## 9. Living with the free tiers
 
 - **Weekly:** open the app on at least one device. PowerSync Free removes an instance that no device

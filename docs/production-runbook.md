@@ -159,10 +159,25 @@ The same checks run in CI on every PR against a real Postgres 16 with a non-supe
 Stage 0 requires a restore drill passed within 30 days of the first sale. §7 below.
 
 ### 1.9 Provisioning tenant #1
-Set `OPERATOR_DATABASE_URL` (give `erp_operator` a password first), deploy, provision through the
-operator plane, then **unset it and redeploy** — the operator plane is off in normal running.
+The operator plane is **off in normal running**. To provision:
+
+1. Give `erp_operator` a password and set `OPERATOR_DATABASE_URL`. The role is NOBYPASSRLS, which
+   is correct: since `0036` the plane reaches one registry row at a time under that tenant's id,
+   and lists through `platform.tenant_ops_summary()`. Do **not** grant it BYPASSRLS to "make it
+   work".
+2. At Zitadel, create a **separate** public OIDC client for the console (PKCE, no secret, redirect
+   URI `<OPERATOR_WEB_URL>/callback`). Set `OPERATOR_OIDC_CLIENT_ID`, `OPERATOR_WEB_URL`, and
+   `OPERATOR_SUBJECTS=<OIDC_ISSUER>|<your Zitadel user ID>`. Your account needs an authenticator
+   app: an operator without `mfa` is refused. Add the console's origin to `CORS_ORIGINS`.
+   `PUBLIC_WEB_URL` (the PWA) is in `fly.toml`.
+3. Deploy, then run `tenants.provision`. The owner gets Zitadel's invitation email, where they set
+   their password and authenticator. You send them the **onboarding link** it returns. The link
+   lasts 72 hours, enrols the first device only, and can be reissued until a device enrols.
+4. **Unset all four operator variables and redeploy.**
+
 Activation stays blocked until every tax rate in force is confirmed by a practitioner (`CLAUDE.md`
-§2.8; Q8).
+§2.8; Q8). The console shows the gap; it cannot close it. `bootstrapFirstAdmin` / `poc:setup`
+remain the fallback (decision D2).
 
 ### 1.10 Hosted sign-in — settings, the second factor, a custom domain
 People sign in on the IdP's own hosted page (decision D1 in

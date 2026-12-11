@@ -125,7 +125,10 @@ describe('one accountant, two tenants', () => {
     const fresh = await h.callerFor(ownerB).admin.users.create({
       idempotencyKey: key(), username: uname('fresh'), displayName: 'Fresh', email: `fresh-${uuidv7()}@example.com`,
     });
-    expect(Object.keys(fresh).sort()).toEqual(['userId']);
+    // setupLink is ALWAYS null for an email identity (D4: its set-up code goes
+    // only to the mailbox), so the shape is identical whoever the person is.
+    expect(Object.keys(fresh).sort()).toEqual(['setupLink', 'userId']);
+    expect(fresh.setupLink).toBeNull();
     const audits = await h.db.withTenant(tenantB, async (tx) =>
       (await tx.query<{ after: Record<string, unknown> }>(
         `select after from app.identity_event where action = 'user.create' and subject_id = any($1::uuid[])`,

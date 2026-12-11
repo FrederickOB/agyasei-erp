@@ -170,7 +170,9 @@ describe('THE HALF THIS DOES NOT CLOSE — pinned, not claimed', () => {
       for (const e of readdirSync(dir)) {
         const p = join(dir, e);
         if (statSync(p).isDirectory()) walk(p);
-        else if (e.endsWith('.ts') && !p.endsWith('provisioning.ts')) {
+        // The operator plane OWNS the lifecycle (operator/), so it reads the
+        // status by definition; identity/service.ts is checked below.
+        else if (e.endsWith('.ts') && !p.endsWith('provisioning.ts') && !p.includes('/operator/') && !p.endsWith('identity/service.ts')) {
           const src = readFileSync(p, 'utf8');
           if (/platform\.tenant\b[\s\S]{0,120}\bstatus\b/.test(src)) readers.push(p);
         }
@@ -182,5 +184,19 @@ describe('THE HALF THIS DOES NOT CLOSE — pinned, not claimed', () => {
     // whether trading should now require activation, and update this test
     // deliberately — do not delete it.
     expect(readers).toEqual([]);
+
+    // PR C (onboarding-iam-operator §3.3) added ONE consumer, deliberately:
+    // sign-in, refresh, enrolment and every authenticated request refuse a
+    // tenant that is suspended, offboarded or abandoned. 'provisioning' is
+    // NOT in that set — so this test's claim still holds: a provisioning
+    // tenant can still trade. If 'provisioning' ever joins the set, the gate
+    // has a real consumer; rename this test and say so.
+    const service = readFileSync(join(root, 'identity/service.ts'), 'utf8');
+    const closed = /const TENANT_CLOSED[^=]*= new Set\(\[([^\]]*)\]\)/.exec(service)?.[1] ?? '';
+    expect(closed.split(',').map((s) => s.trim().replace(/['"]/g, '')).filter(Boolean).sort()).toEqual([
+      'abandoned',
+      'offboarded',
+      'suspended',
+    ]);
   });
 });

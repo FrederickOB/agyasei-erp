@@ -63,6 +63,56 @@ export const enrolResponse = z.object({
 export type EnrolResponse = z.infer<typeof enrolResponse>;
 
 // ---------------------------------------------------------------------------
+// Invites (PR C): the owner's onboarding link and staff set-up links
+// ---------------------------------------------------------------------------
+
+/** 32 random bytes, base64url. Only its hash is stored server-side. */
+export const inviteToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'not an invite token');
+
+/** POST /invite/inspect — public. What the link is for, before anyone commits. */
+export const inviteInspectRequest = z.object({ token: inviteToken }).strict();
+export type InviteInspectRequest = z.infer<typeof inviteInspectRequest>;
+
+export const inviteInspectResponse = z.object({
+  purpose: z.enum(['tenant_owner', 'staff']),
+  /** The business's registered name — the person should recognise it. */
+  companyName: z.string(),
+  displayName: z.string(),
+  /** `a…@example.com`, or null for a person with no email. */
+  emailMasked: z.string().nullable(),
+  expiresAt: z.string(),
+  /** tenant_owner only: the device this link enrols. */
+  device: z.object({ label: z.string(), formFactor: z.enum(DEVICE_FORM_FACTORS) }).nullable(),
+});
+export type InviteInspectResponse = z.infer<typeof inviteInspectResponse>;
+
+/**
+ * POST /onboard/enrol — the owner's onboarding link stands in for an
+ * enrolment code. A DPoP proof from the key being registered must accompany
+ * it, exactly as for /auth/enrol. The response is an EnrolResponse; sign-in
+ * then runs through the ordinary hosted page.
+ */
+export const onboardEnrolRequest = z
+  .object({
+    token: inviteToken,
+    publicJwk: publicEcJwk,
+    idempotencyKey: zUuid,
+    appVersion: z.string().max(40).optional(),
+  })
+  .strict();
+export type OnboardEnrolRequest = z.infer<typeof onboardEnrolRequest>;
+
+/** POST /invite/accept — a staff link for a person with no email. */
+export const inviteAcceptRequest = z.object({ token: inviteToken }).strict();
+export type InviteAcceptRequest = z.infer<typeof inviteAcceptRequest>;
+
+export const inviteAcceptResponse = z.object({
+  /** The IdP's own hosted page, where the person chooses a password. One use. */
+  setupUrl: z.string().url(),
+});
+export type InviteAcceptResponse = z.infer<typeof inviteAcceptResponse>;
+
+// ---------------------------------------------------------------------------
 // Sign-in, refresh
 // ---------------------------------------------------------------------------
 
@@ -120,6 +170,41 @@ export const sessionRequest = z.union([
     .strict(),
 ]);
 export type SessionRequest = z.infer<typeof sessionRequest>;
+
+// ---------------------------------------------------------------------------
+// Operator console (PR C) — /operator/*
+// ---------------------------------------------------------------------------
+
+/** GET /operator/config — public: what the console needs to start its OIDC sign-in. */
+export const operatorConfigResponse = z.object({
+  oidc: z.object({
+    issuer: z.string().url(),
+    authorizationEndpoint: z.string().url(),
+    clientId: z.string(),
+    scope: z.string(),
+    redirectUris: z.array(z.string().url()),
+  }),
+});
+export type OperatorConfigResponse = z.infer<typeof operatorConfigResponse>;
+
+/** POST /operator/session — code + PKCE verifier; DPoP from the console's browser key. Code only: no raw id_token path. */
+export const operatorSessionRequest = z
+  .object({
+    code: z.string().min(1).max(4096),
+    codeVerifier: z.string().regex(/^[A-Za-z0-9\-._~]{43,128}$/),
+    redirectUri: z.string().url().max(2048),
+    nonce: zSignInNonce,
+  })
+  .strict();
+export type OperatorSessionRequest = z.infer<typeof operatorSessionRequest>;
+
+export const operatorSessionResponse = z.object({
+  /** aud erp-operator, 30 minutes, bound to the browser key. No tenant. */
+  accessToken: z.string(),
+  expiresAt: z.string(),
+  operator: z.object({ issuer: z.string(), subject: z.string() }),
+});
+export type OperatorSessionResponse = z.infer<typeof operatorSessionResponse>;
 
 /** POST /auth/refresh — device-key-bound: DPoP from the enrolled key required. */
 export const refreshRequest = z

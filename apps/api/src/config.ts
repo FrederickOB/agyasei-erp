@@ -59,7 +59,7 @@ const apiEnvSchema = z.object({
   /** POST /sync/upload: up to 500 ops per batch (MAX_UPLOAD_BATCH). */
   UPLOAD_BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).default(8_388_608),
 
-  RATE_LIMIT_PATHS: z.string().default('/sync/token,/auth,/enrol').transform(csv),
+  RATE_LIMIT_PATHS: z.string().default('/sync/token,/auth,/enrol,/invite,/onboard,/operator/session').transform(csv),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(120),
   RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
 

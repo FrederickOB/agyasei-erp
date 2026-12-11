@@ -103,12 +103,19 @@ services:
         sync: false
       - key: VITE_POWERSYNC_URL      # https://<instance>.powersync.journeyapps.com
         sync: false
-    # The OIDC redirect lands on /auth/callback, which only index.html serves.
-    # Nothing else is rewritten: a missing /assets/ chunk must stay a 404, never
-    # an HTML page (infra/docker/web/default.conf.template).
+    # The OIDC redirect lands on /auth/callback, and invite links on /onboard
+    # and /invite (PR C) — all served by index.html. Nothing else is
+    # rewritten: a missing /assets/ chunk must stay a 404, never an HTML page
+    # (infra/docker/web/default.conf.template).
     routes:
       - type: rewrite
         source: /auth/*
+        destination: /index.html
+      - type: rewrite
+        source: /onboard
+        destination: /index.html
+      - type: rewrite
+        source: /invite
         destination: /index.html
     # The nginx image's headers (infra/docker/web/), as static-host rules.
     headers:

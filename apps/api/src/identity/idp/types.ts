@@ -69,10 +69,27 @@ export interface IdpAdminClient {
    * complete someone else's account (D4 rule 4).
    */
   sendInvite(subject: string): Promise<void>;
+  /**
+   * A ONE-TIME set-up link on the IdP's own hosted page, for a person with NO
+   * email (a tenant-local identity, D4 rule 4). The platform sees this code,
+   * which is exactly why it exists only for an identity no other tenant can
+   * ever link to: implementations REFUSE (`IdpRefused`) an identity with a
+   * real address — that person's code goes only to their mailbox. Issuing a
+   * new code invalidates the previous one.
+   */
+  issueSetupLink(subject: string): Promise<string>;
   /** Idempotent: a no-op on an already-inactive user. */
   deactivate(subject: string): Promise<void>;
   /** Idempotent: a no-op on an already-active user. */
   reactivate(subject: string): Promise<void>;
+}
+
+/** The IdP adapter declined an act the platform's rules forbid. Never a body. */
+export class IdpRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IdpRefused';
+  }
 }
 
 export class IdpConflict extends Error {
