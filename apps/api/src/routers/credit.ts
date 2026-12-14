@@ -226,8 +226,15 @@ function computeFeeAccruals(
     // D-1 feeBasis: overdue-only runs from the due date; an outstanding-balance
     // policy runs from the document date, because the customer held the money
     // from then.
-    const runsFrom =
+    //
+    // And never from before the entry's own date. For a sale the due date is
+    // always on or after it, so this changes nothing; for a balance carried in
+    // when the books opened (0043) the old invoice may already be overdue, and
+    // any fee for the days before the opening is in the carried figure or was
+    // the old system's to charge — counting them again would charge it twice.
+    const basisFrom =
       mechanics.runsFrom === 'due_date' ? e.due_date : e.business_date;
+    const runsFrom = basisFrom < e.business_date ? e.business_date : basisFrom;
     const accrualStart =
       policy.feeGraceDays > 0 ? addCalendarDays(runsFrom, policy.feeGraceDays) : runsFrom;
 

@@ -36,8 +36,8 @@
  */
 import { uuidv7 } from '../ids.js';
 import type { Queryable } from '../testing/harness.js';
-import { MissingMappingError, resolveAccounts, type ResolvedAccount } from './mapping.js';
-import { UnbalancedRuleError, type ProposedEntry } from './rules.js';
+import { MissingMappingError, resolveAccounts, scopeKey, type MappingScope, type ResolvedAccount } from './mapping.js';
+import { UnbalancedRuleError, type ProposedEntry, type ProposedLine } from './rules.js';
 
 export interface PostingRunner {
   withTenant<T>(tenantId: string, fn: (tx: Queryable) => Promise<T>): Promise<T>;
@@ -69,6 +69,8 @@ export const POSTING_ERROR = {
   mappingMissing: 'GL_MAPPING_MISSING',
   ruleUnbalanced: 'GL_RULE_UNBALANCED',
   noCalendar: 'GL_NO_CALENDAR',
+  /** A line named an account directly (opening balances) that cannot take postings. */
+  accountUnusable: 'GL_ACCOUNT_UNUSABLE',
 } as const;
 
 class PostingFailure extends Error {
@@ -139,6 +141,15 @@ async function nextEntryNo(tx: Queryable, fyCode: string): Promise<bigint> {
   return BigInt(row.next_no);
 }
 
+/** The mapping scope one proposed line resolves under. */
+function lineScope(l: ProposedLine): MappingScope {
+  return {
+    locationId: l.locationId,
+    ...(l.productCategoryId === undefined ? {} : { productCategoryId: l.productCategoryId }),
+    ...(l.expenseCategoryId === undefined ? {} : { expenseCategoryId: l.expenseCategoryId }),
+  };
+}
+
 /**
  * Post one document. Returns rather than throws for every expected failure —
  * the caller is a background worker draining settled documents, and a throw
@@ -169,17 +180,28 @@ export async function postDocument(
       // Resolve EVERY role first, and report all the missing ones together. A
       // rule that failed on the first would send an operator round the loop
       // once per role.
-      const { resolved, missing } = await resolveAccounts(
-        tx,
-        entry.lines.map((l) => ({
-          role: l.role,
-          scope: {
-            locationId: l.locationId,
-            ...(l.productCategoryId === undefined ? {} : { productCategoryId: l.productCategoryId }),
-          },
-        })),
-        entry.documentDate,
-      );
+      const scoped = entry.lines.map((l) => ({ role: l.role, scope: lineScope(l) }));
+      // A line that names its account (opening balances only) is not mapped;
+      // the account must still exist, take postings and be open.
+      const viaMapping = scoped.filter((_, i) => entry.lines[i]!.accountId === undefined);
+      const direct = [...new Set(entry.lines.flatMap((l) => (l.accountId === undefined ? [] : [l.accountId])))];
+      if (direct.length > 0) {
+        const ok = await tx.query<{ id: string }>(
+          `select id from app.gl_account
+            where id = any($1::uuid[]) and is_postable and is_active
+              and (closed_at is null or closed_at > $2::date)`,
+          [direct, entry.documentDate],
+        );
+        const usable = new Set(ok.rows.map((r) => r.id));
+        const bad = direct.filter((id) => !usable.has(id));
+        if (bad.length > 0) {
+          throw new PostingFailure(
+            POSTING_ERROR.accountUnusable,
+            `${bad.length} account(s) named on this document cannot take postings (missing, a heading, inactive or closed): ${bad.join(', ')}`,
+          );
+        }
+      }
+      const { resolved, missing } = await resolveAccounts(tx, viaMapping, entry.documentDate);
       if (missing.length > 0) {
         throw new PostingFailure(
           POSTING_ERROR.mappingMissing,
@@ -192,11 +214,15 @@ export async function postDocument(
       // A role can resolve differently per location or category, so resolve
       // per LINE rather than reusing the first answer for the role.
       const perLine: ResolvedAccount[] = [];
-      for (const line of entry.lines) {
-        const key = line.role;
-        const hit = resolved.get(key);
+      for (const [i, { role, scope }] of scoped.entries()) {
+        const named = entry.lines[i]!.accountId;
+        if (named !== undefined) {
+          perLine.push({ postingRole: role, accountId: named, scopeKind: 'tenant', mappingSetVersion: 1 });
+          continue;
+        }
+        const hit = resolved.get(scopeKey(role, scope));
         /* c8 ignore next */
-        if (hit === undefined) throw new PostingFailure(POSTING_ERROR.mappingMissing, key, key);
+        if (hit === undefined) throw new PostingFailure(POSTING_ERROR.mappingMissing, role, role);
         perLine.push(hit);
       }
       const mappingSetVersion = perLine.reduce((a, r) => Math.max(a, r.mappingSetVersion), 1);

@@ -331,6 +331,20 @@ export const goodsReceiptLineInput = z
   .strict();
 
 /**
+ * One tax the supplier's invoice charged (0040), in MINOR units, ENTERED from
+ * the invoice — never computed from the pack's rates, because the invoice is
+ * what a reclaim is judged against. The code must be one of the tenant's
+ * jurisdiction's tax codes; the server checks it and snapshots whether the
+ * pack calls it input-deductible.
+ */
+export const goodsReceiptTaxInput = z
+  .object({
+    taxCode: z.string().min(1).max(40),
+    taxMinor: zScaledIntPos,
+  })
+  .strict();
+
+/**
  * Post a goods receipt.
  *
  * `purchaseOrderId` is optional because a receipt with no order genuinely
@@ -361,8 +375,34 @@ export const recordGoodsReceiptInput = z
     supplierInvoiceRef: z.string().max(128).optional(),
     notes: z.string().max(1000).optional(),
     lines: z.array(goodsReceiptLineInput).min(1).max(500),
+    /**
+     * The supplier's tax, per code (0040). Sent when the tenant's books
+     * capture purchase tax; absent otherwise. Optional on the wire so a
+     * receipt queued before this field existed still replays unchanged.
+     */
+    taxes: z.array(goodsReceiptTaxInput).max(20).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((v, ctx) => {
+    const taxes = v.taxes ?? [];
+    if (taxes.length === 0) return;
+    // Input tax is reclaimable on the strength of the supplier's TAX INVOICE.
+    // Tax with no invoice number is a figure nobody can evidence.
+    if (v.supplierInvoiceRef === undefined || v.supplierInvoiceRef.trim() === '') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['supplierInvoiceRef'],
+        message: "tax on a receipt needs the supplier's invoice number",
+      });
+    }
+    const seen = new Set<string>();
+    for (const [i, t] of taxes.entries()) {
+      if (seen.has(t.taxCode)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxes', i, 'taxCode'], message: 'each tax code once' });
+      }
+      seen.add(t.taxCode);
+    }
+  });
 
 /** Read one receipt with its lines. */
 export const goodsReceiptInput = z.object({ goodsReceiptId: zUuid }).strict();
@@ -609,6 +649,7 @@ export type ListPurchaseOrdersInput = z.input<typeof listPurchaseOrdersInput>;
 
 export type GoodsReceiptLineInput = z.input<typeof goodsReceiptLineInput>;
 export type GoodsReceiptLineParsed = z.output<typeof goodsReceiptLineInput>;
+export type GoodsReceiptTaxInput = z.input<typeof goodsReceiptTaxInput>;
 export type RecordGoodsReceiptInput = z.input<typeof recordGoodsReceiptInput>;
 export type RecordGoodsReceiptParsed = z.output<typeof recordGoodsReceiptInput>;
 

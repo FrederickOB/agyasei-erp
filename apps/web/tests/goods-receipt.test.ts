@@ -28,11 +28,13 @@ import {
   DuplicateReceiptError,
   EmptyReceiptError,
   RECEIPT_OUTBOX_KIND,
+  ReceiptPayloadInvalidError,
   buildReceiptPayload,
   recordGoodsReceipt,
   varianceOf,
 } from '../src/data/mutations/recordGoodsReceipt';
 import { recentReceipts } from '../src/data/queries/procurement-outbox';
+import { readPurchaseTaxSetup } from '../src/data/queries/purchase-tax';
 import {
   loadPurchasableProducts,
   loadPurchaseUnits,
@@ -381,5 +383,100 @@ describe('a refused receipt is visible work', () => {
     expect(report.rejected).toBe(0);
     expect(report.deferred).toBe(1);
     expect((await recentReceipts(db))[0]!.syncState).toBe('pending');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The supplier's tax — asked for only when the tenant switched it on
+// ---------------------------------------------------------------------------
+
+describe('the supplier\'s tax on a receipt', () => {
+  async function line(db: LocalDb, uomId: string) {
+    return { productId: PRODUCT, unit: await unitFor(db, uomId), qtyReceived: 1000n, unitCostE4: 1_000_000n };
+  }
+
+  it('crosses as decimal strings, per code, and parses against the shared contract', async () => {
+    const { db, tonneUomId } = await yard();
+    const built = buildReceiptPayload({
+      goodsReceiptId: RECEIPT, locationId: LOC, supplierId: SUPPLIER, businessDate: '2026-08-22',
+      supplierInvoiceRef: 'INV-77',
+      lines: [await line(db, tonneUomId)],
+      taxes: [{ taxCode: 'T.STD', taxMinor: 1_500n }, { taxCode: 'T.LEVY', taxMinor: 250n }],
+      createdAt: NOW,
+    });
+    expect(built.payload.taxes).toEqual([
+      { taxCode: 'T.STD', taxMinor: '1500' },
+      { taxCode: 'T.LEVY', taxMinor: '250' },
+    ]);
+    expect(recordGoodsReceiptInput.safeParse(JSON.parse(built.payloadJson)).success).toBe(true);
+  });
+
+  it('sends no taxes key at all when there is no tax', async () => {
+    const { db, tonneUomId } = await yard();
+    const built = buildReceiptPayload({
+      goodsReceiptId: RECEIPT, locationId: LOC, supplierId: SUPPLIER, businessDate: '2026-08-22',
+      lines: [await line(db, tonneUomId)], taxes: [], createdAt: NOW,
+    });
+    expect('taxes' in built.payload).toBe(false);
+  });
+
+  it('refuses tax without the supplier\'s invoice number BEFORE anything is queued', async () => {
+    const { db, tonneUomId } = await yard();
+    const ln = await line(db, tonneUomId);
+    expect(() =>
+      buildReceiptPayload({
+        goodsReceiptId: RECEIPT, locationId: LOC, supplierId: SUPPLIER, businessDate: '2026-08-22',
+        lines: [ln], taxes: [{ taxCode: 'T.STD', taxMinor: 100n }], createdAt: NOW,
+      }),
+    ).toThrow(ReceiptPayloadInvalidError);
+  });
+
+  it('records offline with the tax in the queued bytes', async () => {
+    const { db, tonneUomId } = await yard();
+    await recordGoodsReceipt(db, {
+      goodsReceiptId: RECEIPT, supplierId: SUPPLIER, supplierInvoiceRef: 'INV-78',
+      lines: [await line(db, tonneUomId)],
+      taxes: [{ taxCode: 'T.STD', taxMinor: 999n }],
+      hlc: fixedHlc(), nowIso: NOW,
+    });
+    const rows = await db.getAll('SELECT payload FROM outbox WHERE idempotency_key = ?', [RECEIPT]);
+    const payload = JSON.parse(String(rows[0]!['payload'])) as { taxes?: unknown; supplierInvoiceRef?: unknown };
+    expect(payload.supplierInvoiceRef).toBe('INV-78');
+    expect(payload.taxes).toEqual([{ taxCode: 'T.STD', taxMinor: '999' }]);
+  });
+});
+
+describe('the switch is read from synced rows, so it holds offline', () => {
+  async function withCodes(): Promise<LocalDb> {
+    const db = openTestDb();
+    await db.execute(
+      `INSERT INTO tax_code (id, jurisdiction_code, code, name, input_deductible)
+       VALUES ('J:T.STD','J','T.STD','Standard tax',1), ('J:T.LEVY','J','T.LEVY','Levy',0)`,
+    );
+    return db;
+  }
+
+  it('no row is OFF, and OFF lists no codes', async () => {
+    const db = await withCodes();
+    expect(await readPurchaseTaxSetup(db)).toEqual({ capture: false, codes: [] });
+  });
+
+  it('the LATEST row wins — on, then off, then on again', async () => {
+    const db = await withCodes();
+    const put = (id: string, v: number, at: string) =>
+      db.execute(
+        'INSERT INTO books_setting (id, tenant_id, capture_purchase_tax, created_at) VALUES (?,?,?,?)',
+        [id, 'T', v, at],
+      );
+    await put('a', 1, '2026-08-01T00:00:00Z');
+    await put('b', 0, '2026-08-02T00:00:00Z');
+    expect((await readPurchaseTaxSetup(db)).capture).toBe(false);
+    await put('c', 1, '2026-08-03T00:00:00Z');
+    const on = await readPurchaseTaxSetup(db);
+    expect(on.capture).toBe(true);
+    expect(on.codes).toEqual([
+      { code: 'T.LEVY', name: 'Levy', inputDeductible: false },
+      { code: 'T.STD', name: 'Standard tax', inputDeductible: true },
+    ]);
   });
 });

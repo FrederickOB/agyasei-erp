@@ -299,6 +299,7 @@ export const stockMovement = tenantTable(
     index('stock_movement_replay_ix').on(t.tenantId, t.locationId, t.productId, t.hlc),
     index('stock_movement_day_ix').on(t.tenantId, t.businessDate, t.locationId),
     index('stock_movement_source_ix').on(t.tenantId, t.sourceKind, t.sourceId),
+    index('stock_movement_product_day_ix').on(t.tenantId, t.productId, t.businessDate),
   ],
 );
 
@@ -1053,6 +1054,246 @@ export const goodsReceiptLine = tenantTable(
     index('goods_receipt_line_order_line_ix').on(t.tenantId, t.purchaseOrderLineId),
     index('goods_receipt_line_product_ix').on(t.tenantId, t.productId, t.goodsReceiptId),
   ],
+);
+
+/**
+ * The tax a goods receipt's supplier invoice charged, per tax code (0040).
+ * ENTERED from the invoice, never computed; `inputDeductible` is a snapshot of
+ * the pack's flag at recording. Append-only.
+ */
+export const goodsReceiptTaxLine = tenantTable(
+  'goods_receipt_tax_line',
+  {
+    goodsReceiptId: uuid('goods_receipt_id').notNull(),
+    taxCode: text('tax_code').notNull(),
+    taxMinor: bigint('tax_minor', { mode: 'bigint' }).notNull(),
+    inputDeductible: boolean('input_deductible').notNull(),
+  },
+  (t) => [uniqueIndex('goods_receipt_tax_line_uq').on(t.tenantId, t.goodsReceiptId, t.taxCode)],
+);
+
+/**
+ * Books settings history (0040). Append-only; the LATEST row is the current
+ * setting, and no row at all means purchase-tax capture is off.
+ */
+export const booksSetting = tenantTable(
+  'books_setting',
+  {
+    capturePurchaseTax: boolean('capture_purchase_tax').notNull(),
+    changedBy: uuid('changed_by').notNull(),
+    reason: text('reason'),
+  },
+  (t) => [index('books_setting_latest_ix').on(t.tenantId, t.createdAt, t.id)],
+);
+
+// ---------------------------------------------------------------------------
+// Books, Group B (0041). Every table append-only.
+// ---------------------------------------------------------------------------
+
+/** Statement-line vocabulary (0041). Platform reference data. */
+export const statementLine = platformSchema.table('statement_line', {
+  code: text('code').primaryKey(),
+  statement: text('statement').notNull(),
+  section: text('section').notNull(),
+  term: text('term'),
+  label: text('label').notNull(),
+  sortOrder: smallint('sort_order').notNull(),
+});
+
+/** Accounting policy versions; the latest row is the policy, in force once confirmed. */
+export const booksPolicy = tenantTable(
+  'books_policy',
+  {
+    costingMethod: text('costing_method'),
+    landedCostAllocation: text('landed_cost_allocation'),
+    creditLossBandDays: smallint('credit_loss_band_days').array(),
+    creditLossRatesBp: integer('credit_loss_rates_bp').array(),
+    setBy: uuid('set_by').notNull(),
+    note: text('note'),
+    confirmedBy: uuid('confirmed_by'),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+  },
+  (t) => [index('books_policy_latest_ix').on(t.tenantId, t.createdAt, t.id)],
+);
+
+export const payrollPayment = tenantTable(
+  'payroll_payment',
+  {
+    payPeriodId: uuid('pay_period_id').notNull(),
+    liability: text('liability').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'bigint' }).notNull(),
+    paidOn: date('paid_on').notNull(),
+    paidFrom: text('paid_from').notNull(),
+    reference: text('reference').notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('payroll_payment_uq').on(t.tenantId, t.payPeriodId, t.liability)],
+);
+
+export const taxSettlement = tenantTable(
+  'tax_settlement',
+  {
+    throughDate: date('through_date').notNull(),
+    outputMinor: bigint('output_minor', { mode: 'bigint' }).notNull(),
+    inputMinor: bigint('input_minor', { mode: 'bigint' }).notNull(),
+    proposedNetMinor: bigint('proposed_net_minor', { mode: 'bigint' }).notNull(),
+    paidMinor: bigint('paid_minor', { mode: 'bigint' }).notNull(),
+    paidOn: date('paid_on').notNull(),
+    paidFrom: text('paid_from').notNull(),
+    reference: text('reference').notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('tax_settlement_uq').on(t.tenantId, t.throughDate)],
+);
+
+export const taxSettlementLine = tenantTable(
+  'tax_settlement_line',
+  {
+    taxSettlementId: uuid('tax_settlement_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    outputMinor: bigint('output_minor', { mode: 'bigint' }).notNull(),
+    inputMinor: bigint('input_minor', { mode: 'bigint' }).notNull(),
+  },
+  (t) => [uniqueIndex('tax_settlement_line_uq').on(t.tenantId, t.taxSettlementId, t.locationId)],
+);
+
+export const creditLossAllowanceRun = tenantTable(
+  'credit_loss_allowance_run',
+  {
+    asAt: date('as_at').notNull(),
+    policyId: uuid('policy_id').notNull(),
+    requiredMinor: bigint('required_minor', { mode: 'bigint' }).notNull(),
+    previousMinor: bigint('previous_minor', { mode: 'bigint' }).notNull(),
+    deltaMinor: bigint('delta_minor', { mode: 'bigint' }).notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('credit_loss_allowance_run_uq').on(t.tenantId, t.asAt)],
+);
+
+export const supplierInvoice = tenantTable(
+  'supplier_invoice',
+  {
+    supplierId: uuid('supplier_id').notNull(),
+    invoiceRef: text('invoice_ref').notNull(),
+    invoiceDate: date('invoice_date').notNull(),
+    dueDate: date('due_date').notNull(),
+    totalMinor: bigint('total_minor', { mode: 'bigint' }).notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+    note: text('note'),
+    /** Owed on the day the books opened (0043): posted by the opening position. */
+    openingBalanceId: uuid('opening_balance_id'),
+  },
+);
+
+export const supplierInvoiceReceipt = tenantTable(
+  'supplier_invoice_receipt',
+  {
+    supplierInvoiceId: uuid('supplier_invoice_id').notNull(),
+    goodsReceiptId: uuid('goods_receipt_id').notNull(),
+  },
+  (t) => [uniqueIndex('supplier_invoice_receipt_uq').on(t.tenantId, t.goodsReceiptId)],
+);
+
+/** A RECEIPT recorded straight on the stock ledger, billed by this invoice (0045). */
+export const supplierInvoiceMovement = tenantTable(
+  'supplier_invoice_movement',
+  {
+    supplierInvoiceId: uuid('supplier_invoice_id').notNull(),
+    stockMovementId: uuid('stock_movement_id').notNull(),
+  },
+  (t) => [uniqueIndex('supplier_invoice_movement_uq').on(t.tenantId, t.stockMovementId)],
+);
+
+/** The OPENING counts an opening position included (0045). */
+export const openingBalanceMovement = tenantTable(
+  'opening_balance_movement',
+  {
+    openingBalanceId: uuid('opening_balance_id').notNull(),
+    stockMovementId: uuid('stock_movement_id').notNull(),
+  },
+  (t) => [uniqueIndex('opening_balance_movement_uq').on(t.tenantId, t.stockMovementId)],
+);
+
+export const supplierInvoiceTax = tenantTable(
+  'supplier_invoice_tax',
+  {
+    supplierInvoiceId: uuid('supplier_invoice_id').notNull(),
+    taxCode: text('tax_code').notNull(),
+    taxMinor: bigint('tax_minor', { mode: 'bigint' }).notNull(),
+    inputDeductible: boolean('input_deductible').notNull(),
+  },
+  (t) => [uniqueIndex('supplier_invoice_tax_uq').on(t.tenantId, t.supplierInvoiceId, t.taxCode)],
+);
+
+export const landedCost = tenantTable('landed_cost', {
+  goodsReceiptId: uuid('goods_receipt_id').notNull(),
+  kind: text('kind').notNull(),
+  amountMinor: bigint('amount_minor', { mode: 'bigint' }).notNull(),
+  payee: text('payee'),
+  reference: text('reference'),
+  incurredOn: date('incurred_on').notNull(),
+  allocation: text('allocation').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+});
+
+export const landedCostAllocation = tenantTable(
+  'landed_cost_allocation',
+  {
+    landedCostId: uuid('landed_cost_id').notNull(),
+    goodsReceiptLineId: uuid('goods_receipt_line_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'bigint' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('landed_cost_allocation_uq').on(t.tenantId, t.landedCostId, t.goodsReceiptLineId),
+    index('landed_cost_allocation_cost_ix').on(t.tenantId, t.locationId, t.productId),
+  ],
+);
+
+export const openingBalance = tenantTable(
+  'opening_balance',
+  {
+    asAt: date('as_at').notNull(),
+    statedCapitalMinor: bigint('stated_capital_minor', { mode: 'bigint' }).notNull(),
+    retainedEarningsMinor: bigint('retained_earnings_minor', { mode: 'bigint' }).notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+    note: text('note'),
+  },
+  (t) => [uniqueIndex('opening_balance_once').on(t.tenantId)],
+);
+
+export const openingBalanceLine = tenantTable('opening_balance_line', {
+  openingBalanceId: uuid('opening_balance_id').notNull(),
+  kind: text('kind').notNull(),
+  accountId: uuid('account_id'),
+  productCategoryId: uuid('product_category_id'),
+  locationId: uuid('location_id').notNull(),
+  debitMinor: bigint('debit_minor', { mode: 'bigint' }).notNull(),
+  creditMinor: bigint('credit_minor', { mode: 'bigint' }).notNull(),
+  memo: text('memo'),
+  /** RECEIVABLE lines (0043). */
+  customerId: uuid('customer_id'),
+  /** PAYABLE lines (0043). */
+  supplierId: uuid('supplier_id'),
+});
+
+export const chartApproval = tenantTable(
+  'chart_approval',
+  {
+    approvedBy: uuid('approved_by').notNull(),
+    approverName: text('approver_name').notNull(),
+    qualification: text('qualification').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    accountCount: integer('account_count').notNull(),
+    note: text('note'),
+  },
+  (t) => [index('chart_approval_latest_ix').on(t.tenantId, t.createdAt, t.id)],
 );
 
 /**
@@ -1998,3 +2239,240 @@ export const expenseVoid = tenantTable(
   },
   (t) => [uniqueIndex('expense_void_expense_uq').on(t.tenantId, t.expenseId)],
 );
+
+// ---------------------------------------------------------------------------
+// 0042 — BOOKS, GROUP C. Mirrors only; the migration is the source of truth.
+// ---------------------------------------------------------------------------
+
+const money = (name: string) => bigint(name, { mode: 'bigint' });
+
+export const supplierPayment = tenantTable('supplier_payment', {
+  supplierId: uuid('supplier_id'),
+  payee: text('payee'),
+  paidOn: date('paid_on').notNull(),
+  paidFrom: text('paid_from').notNull(),
+  reference: text('reference').notNull(),
+  amountMinor: money('amount_minor').notNull(),
+  locationId: uuid('location_id').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+});
+
+export const supplierPaymentAllocation = tenantTable(
+  'supplier_payment_allocation',
+  {
+    supplierPaymentId: uuid('supplier_payment_id').notNull(),
+    supplierInvoiceId: uuid('supplier_invoice_id'),
+    landedCostId: uuid('landed_cost_id'),
+    locationId: uuid('location_id').notNull(),
+    amountMinor: money('amount_minor').notNull(),
+  },
+  (t) => [
+    index('spa_invoice_ix').on(t.tenantId, t.supplierInvoiceId),
+    index('spa_landed_ix').on(t.tenantId, t.landedCostId),
+  ],
+);
+
+export const purchaseReturn = tenantTable('purchase_return', {
+  supplierId: uuid('supplier_id').notNull(),
+  supplierInvoiceId: uuid('supplier_invoice_id').notNull(),
+  noteRef: text('note_ref').notNull(),
+  returnDate: date('return_date').notNull(),
+  totalMinor: money('total_minor').notNull(),
+  locationId: uuid('location_id').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+  note: text('note'),
+});
+
+export const purchaseReturnMovement = tenantTable(
+  'purchase_return_movement',
+  {
+    purchaseReturnId: uuid('purchase_return_id').notNull(),
+    stockMovementId: uuid('stock_movement_id').notNull(),
+  },
+  (t) => [uniqueIndex('purchase_return_movement_uq').on(t.tenantId, t.stockMovementId)],
+);
+
+export const purchaseReturnTax = tenantTable(
+  'purchase_return_tax',
+  {
+    purchaseReturnId: uuid('purchase_return_id').notNull(),
+    taxCode: text('tax_code').notNull(),
+    taxMinor: money('tax_minor').notNull(),
+    inputDeductible: boolean('input_deductible').notNull(),
+  },
+  (t) => [uniqueIndex('purchase_return_tax_uq').on(t.tenantId, t.purchaseReturnId, t.taxCode)],
+);
+
+export const fixedAssetClass = tenantTable('fixed_asset_class', {
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  costAccountId: uuid('cost_account_id').notNull(),
+  accumulatedAccountId: uuid('accumulated_account_id').notNull(),
+  expenseAccountId: uuid('expense_account_id').notNull(),
+  usefulLifeMonths: smallint('useful_life_months').notNull(),
+  setBy: uuid('set_by').notNull(),
+});
+
+export const fixedAsset = tenantTable('fixed_asset', {
+  classId: uuid('class_id').notNull(),
+  tag: text('tag').notNull(),
+  name: text('name').notNull(),
+  locationId: uuid('location_id').notNull(),
+  acquiredOn: date('acquired_on').notNull(),
+  availableOn: date('available_on').notNull(),
+  costMinor: money('cost_minor').notNull(),
+  residualMinor: money('residual_minor').notNull(),
+  usefulLifeMonths: smallint('useful_life_months').notNull(),
+  acquiredVia: text('acquired_via').notNull(),
+  openingAccumulatedMinor: money('opening_accumulated_minor').notNull().default(0n),
+  payingLocationId: uuid('paying_location_id').notNull(),
+  reference: text('reference'),
+  recordedBy: uuid('recorded_by').notNull(),
+});
+
+export const depreciationRun = tenantTable(
+  'depreciation_run',
+  {
+    throughDate: date('through_date').notNull(),
+    totalMinor: money('total_minor').notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('depreciation_run_uq').on(t.tenantId, t.throughDate)],
+);
+
+export const depreciationLine = tenantTable(
+  'depreciation_line',
+  {
+    depreciationRunId: uuid('depreciation_run_id').notNull(),
+    fixedAssetId: uuid('fixed_asset_id').notNull(),
+    amountMinor: money('amount_minor').notNull(),
+  },
+  (t) => [
+    uniqueIndex('depreciation_line_uq').on(t.tenantId, t.depreciationRunId, t.fixedAssetId),
+    index('depreciation_line_asset_ix').on(t.tenantId, t.fixedAssetId),
+  ],
+);
+
+export const fixedAssetDisposal = tenantTable(
+  'fixed_asset_disposal',
+  {
+    fixedAssetId: uuid('fixed_asset_id').notNull(),
+    disposedOn: date('disposed_on').notNull(),
+    proceedsMinor: money('proceeds_minor').notNull(),
+    receivedInto: text('received_into'),
+    receivingLocationId: uuid('receiving_location_id').notNull(),
+    accumulatedMinor: money('accumulated_minor').notNull(),
+    reference: text('reference'),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('fixed_asset_disposal_uq').on(t.tenantId, t.fixedAssetId)],
+);
+
+export const loan = tenantTable('loan', {
+  lender: text('lender').notNull(),
+  reference: text('reference').notNull(),
+  principalMinor: money('principal_minor').notNull(),
+  receivedOn: date('received_on').notNull(),
+  receivedInto: text('received_into').notNull(),
+  locationId: uuid('location_id').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+  note: text('note'),
+});
+
+export const loanScheduleLine = tenantTable(
+  'loan_schedule_line',
+  {
+    loanId: uuid('loan_id').notNull(),
+    dueOn: date('due_on').notNull(),
+    principalMinor: money('principal_minor').notNull(),
+    interestMinor: money('interest_minor').notNull(),
+  },
+  (t) => [uniqueIndex('loan_schedule_line_uq').on(t.tenantId, t.loanId, t.dueOn)],
+);
+
+export const loanRepayment = tenantTable(
+  'loan_repayment',
+  {
+    loanId: uuid('loan_id').notNull(),
+    paidOn: date('paid_on').notNull(),
+    principalMinor: money('principal_minor').notNull(),
+    interestMinor: money('interest_minor').notNull(),
+    paidFrom: text('paid_from').notNull(),
+    reference: text('reference').notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [index('loan_repayment_loan_ix').on(t.tenantId, t.loanId, t.paidOn)],
+);
+
+export const equityEvent = tenantTable('equity_event', {
+  kind: text('kind').notNull(),
+  occurredOn: date('occurred_on').notNull(),
+  amountMinor: money('amount_minor').notNull(),
+  paidFrom: text('paid_from'),
+  reference: text('reference').notNull(),
+  locationId: uuid('location_id').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+  note: text('note'),
+});
+
+export const manualJournal = tenantTable('manual_journal', {
+  journalDate: date('journal_date').notNull(),
+  reference: text('reference').notNull(),
+  reason: text('reason').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+});
+
+export const manualJournalLine = tenantTable(
+  'manual_journal_line',
+  {
+    manualJournalId: uuid('manual_journal_id').notNull(),
+    lineNo: smallint('line_no').notNull(),
+    accountId: uuid('account_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    debitMinor: money('debit_minor').notNull(),
+    creditMinor: money('credit_minor').notNull(),
+    memo: text('memo'),
+  },
+  (t) => [uniqueIndex('manual_journal_line_uq').on(t.tenantId, t.manualJournalId, t.lineNo)],
+);
+
+export const inventoryWriteDown = tenantTable(
+  'inventory_write_down',
+  {
+    asAt: date('as_at').notNull(),
+    locationId: uuid('location_id').notNull(),
+    requiredMinor: money('required_minor').notNull(),
+    previousMinor: money('previous_minor').notNull(),
+    deltaMinor: money('delta_minor').notNull(),
+    reason: text('reason').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('inventory_write_down_uq').on(t.tenantId, t.locationId, t.asAt)],
+);
+
+export const incomeTaxProvision = tenantTable(
+  'income_tax_provision',
+  {
+    fyCode: text('fy_code').notNull(),
+    asAt: date('as_at').notNull(),
+    chargeToDateMinor: money('charge_to_date_minor').notNull(),
+    previousMinor: money('previous_minor').notNull(),
+    deltaMinor: money('delta_minor').notNull(),
+    basis: text('basis').notNull(),
+    locationId: uuid('location_id').notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+  },
+  (t) => [uniqueIndex('income_tax_provision_uq').on(t.tenantId, t.fyCode, t.asAt)],
+);
+
+export const incomeTaxPayment = tenantTable('income_tax_payment', {
+  fyCode: text('fy_code').notNull(),
+  paidOn: date('paid_on').notNull(),
+  amountMinor: money('amount_minor').notNull(),
+  paidFrom: text('paid_from').notNull(),
+  reference: text('reference').notNull(),
+  locationId: uuid('location_id').notNull(),
+  recordedBy: uuid('recorded_by').notNull(),
+});

@@ -62,7 +62,7 @@ import {
   salesByDayReportInput,
 } from '@erp/contracts';
 import { divRound } from '@erp/money';
-import { COST_BASIS_SQL, costBasisByLocation, type CostBasisRow } from '../cost-basis.js';
+import { costBasisByLocation, loadCostBasis } from '../cost-basis.js';
 import type { Queryable } from '../db.js';
 import { permissionProcedure, router } from '../trpc.js';
 import { wire } from '../wire.js';
@@ -837,13 +837,9 @@ export const reportsRouter = router({
     const { basis, sales } = await ctx.deps.runner.withTenant(
       ctx.identity.tenantId,
       async (tx) => {
-        const res = await tx.query<CostBasisRow>(COST_BASIS_SQL, [
-          [...scope.locationIds],
-          input.from,
-          input.to,
-        ]);
+        const rows = await loadCostBasis(tx, [...scope.locationIds], input.from, input.to);
         const salesData = await loadSales(tx, scope.locationIds, input.from, input.to);
-        return { basis: costBasisByLocation(res.rows), sales: salesData };
+        return { basis: costBasisByLocation(rows), sales: salesData };
       },
     );
 

@@ -3,8 +3,10 @@
  *
  * What it is: an operational record of money paid out (rent, fuel, the
  * electricity bill), booked at one outlet or warehouse or to the whole
- * business. What it is NOT: a journal entry — nothing here touches the books'
- * ledger, which waits for the accountant (Track B).
+ * business. It is still not a journal entry the person writes: the ledger
+ * sweep posts it later (Dr operating expenses / Cr the account it was paid
+ * from), and an expense paid from "other" waits as a posting exception
+ * because the ledger cannot tell which account the money left.
  *
  * Three rules this form keeps:
  *  1. THE IDEMPOTENCY KEY IS MINTED WHEN THE FORM OPENS and held across every
@@ -165,7 +167,8 @@ export function ExpenseForm({
           }}
         >
           <p className="expense-form-note">
-            Money the business paid out. It counts in the P&amp;L sheet; it is not a ledger entry.
+            Money the business paid out. It counts in the P&amp;L sheet straight away, and the
+            system posts it to the ledger against the account you say it was paid from.
           </p>
           <div className="expense-form-grid">
             <label className="tender-field">

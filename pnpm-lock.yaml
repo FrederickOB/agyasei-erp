@@ -329,6 +329,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@erp/money':
+        specifier: workspace:*
+        version: link:../money
       drizzle-orm:
         specifier: ^0.36.4
         version: 0.36.4(@electric-sql/pglite@0.2.17)(@types/better-sqlite3@7.6.13)(@types/pg@8.23.1)(@types/react@19.3.3)(better-sqlite3@12.11.1)(pg@8.23.0)(react@19.3.1)

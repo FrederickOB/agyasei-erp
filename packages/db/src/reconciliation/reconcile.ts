@@ -178,6 +178,9 @@ export async function monthlyView(
       where e.status = 'posted'
         and l.account_id = $1 and l.location_id = $2
         and e.document_date <= $3::date
+        -- The opening position (0041) posts this account's opening balance,
+        -- which the reconciliation already adds from the cash account itself.
+        and e.source_kind <> 'opening_balance'
         and not exists (
           select 1 from app.reconciliation_match m
            where m.journal_entry_id = l.journal_entry_id
@@ -209,7 +212,8 @@ export async function monthlyView(
        from app.journal_line l
        join app.journal_entry e on e.tenant_id = l.tenant_id and e.id = l.journal_entry_id
       where e.status = 'posted' and l.account_id = $1 and l.location_id = $2
-        and e.document_date <= $3::date`,
+        and e.document_date <= $3::date
+        and e.source_kind <> 'opening_balance'`,
     [account.account_id, account.location_id, periodEnd],
   );
   const ledgerBalance = BigInt(ledger.rows[0]?.net ?? '0') + BigInt(account.opening_balance_minor);

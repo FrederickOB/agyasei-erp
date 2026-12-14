@@ -16,7 +16,34 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { sweepSettledSales } from '@erp/db';
+import {
+  sweepCreditLossAllowance,
+  sweepExpenses,
+  sweepGoodsReceipts,
+  sweepLandedCosts,
+  sweepOpeningBalances,
+  sweepPayroll,
+  sweepPayrollPayments,
+  sweepSettledSales,
+  sweepSupplierInvoices,
+  sweepTaxSettlements,
+  sweepWriteOffs,
+  sweepDepreciationRuns,
+  sweepEquityEvents,
+  sweepFixedAssetDisposals,
+  sweepFixedAssets,
+  sweepIncomeTax,
+  sweepInventoryWriteDowns,
+  sweepLoanRepayments,
+  sweepLoans,
+  sweepManualJournals,
+  sweepPurchaseReturns,
+  sweepSupplierPayments,
+  sweepStockAdjustments,
+  sweepStockTransfers,
+  sweepDirectReceipts,
+  sweepLateOpeningCounts,
+} from '@erp/db';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DATABASE_URL = process.env.DATABASE_URL ?? 'postgresql://erp:erp_dev@localhost:5433/erp';
@@ -68,7 +95,48 @@ async function main(): Promise<void> {
       console.log(`  [exception] sale ${o.saleId}: ${o.result.errorCode} — ${o.result.detail}`);
     }
   }
-  if (result.exceptions > 0) process.exitCode = 1;
+  // The other settled documents (goods receipts, expenses, write-offs,
+  // returned pay periods), each through the same engine.
+  let otherExceptions = 0;
+  for (const [name, sweep] of [
+    ['goods receipts', sweepGoodsReceipts],
+    ['expenses', sweepExpenses],
+    ['write-offs', sweepWriteOffs],
+    ['direct receipts', sweepDirectReceipts],
+    ['late opening counts', sweepLateOpeningCounts],
+    ['stock transfers', sweepStockTransfers],
+    ['stock adjustments', sweepStockAdjustments],
+    ['payroll', sweepPayroll],
+    ['opening position', sweepOpeningBalances],
+    ['landed costs', sweepLandedCosts],
+    ['supplier invoices', sweepSupplierInvoices],
+    ['payroll payments', sweepPayrollPayments],
+    ['tax settlements', sweepTaxSettlements],
+    ['credit-loss allowance', sweepCreditLossAllowance],
+    ['equity', sweepEquityEvents],
+    ['loans', sweepLoans],
+    ['loan repayments', sweepLoanRepayments],
+    ['fixed assets', sweepFixedAssets],
+    ['depreciation', sweepDepreciationRuns],
+    ['asset disposals', sweepFixedAssetDisposals],
+    ['supplier payments', sweepSupplierPayments],
+    ['debit notes', sweepPurchaseReturns],
+    ['manual journals', sweepManualJournals],
+    ['stock write-downs', sweepInventoryWriteDowns],
+    ['income tax', sweepIncomeTax],
+  ] as const) {
+    const r = await sweep(runner, {
+      tenantId: t.id,
+      postedBy: '00000000-0000-4000-8000-00000000dead',
+      postingRuleVersion: 1,
+    });
+    otherExceptions += r.exceptions;
+    console.log(
+      `[post-settled] ${name}: examined ${r.examined}, posted ${r.posted}, ` +
+        `duplicates ${r.duplicates}, exceptions ${r.exceptions}`,
+    );
+  }
+  if (result.exceptions > 0 || otherExceptions > 0) process.exitCode = 1;
   await pool.end();
 }
 void main();

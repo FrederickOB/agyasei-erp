@@ -34,13 +34,17 @@
  * Money leaves as decimal strings via wire(); timestamps leave as ISO strings
  * formatted in SQL (§0 row 16 — this file returns no JS Date, ever).
  */
+import { TRPCError } from '@trpc/server';
 import {
+  balanceSheetAsAtInput,
   listPostingExceptionsInput,
   statementQueryInput,
   wire,
 } from '@erp/contracts';
 import {
+  StatementError,
   balanceSheet,
+  balanceSheetAsAt,
   profitAndLoss,
   statementsReconcile,
   trialBalance,
@@ -121,6 +125,65 @@ export const ledgerRouter = router({
           revenueMinor: wire(pl.revenueMinor),
           expenseMinor: wire(pl.expenseMinor),
           resultMinor: wire(pl.resultMinor),
+        };
+      });
+    }),
+
+  /**
+   * The balance sheet as a reader expects it: as at a date, with profit for
+   * the year and retained earnings in equity, customers in credit shown as
+   * deposits, tax netted and overdrafts under liabilities. Balanced by
+   * construction on a sound ledger, and NEVER forced: `balanced` is false and
+   * `differenceMinor` names the gap otherwise.
+   */
+  balanceSheetAsAt: permissionProcedure({ code: 'gl.view', at: 'tenant' })
+    .input(balanceSheetAsAtInput)
+    .query(async ({ ctx, input }) => {
+      return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
+        let bs;
+        try {
+          bs = await balanceSheetAsAt(tx, {
+            asAt: input.asAt,
+            ...(input.locationIds === undefined ? {} : { locationIds: input.locationIds }),
+          });
+        } catch (err) {
+          if (err instanceof StatementError) {
+            throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `${err.code}: ${err.message}` });
+          }
+          throw err;
+        }
+        if (!bs.balanced) {
+          // A sheet that does not balance is a ledger defect. Shown, and logged.
+          console.error(
+            `[ledger] balance sheet does not balance: tenant ${ctx.identity.tenantId}, ` +
+              `as at ${bs.asAt}, difference ${bs.differenceMinor.toString()} minor units`,
+          );
+        }
+        return {
+          accountCount: await countAccounts(tx),
+          asAt: bs.asAt,
+          fiscalYear: bs.fiscalYear,
+          indicative: bs.indicative,
+          lines: bs.lines.map((l) => ({
+            key: l.key,
+            label: l.label,
+            section: l.section,
+            kind: l.kind,
+            code: l.code,
+            accountIds: [...l.accountIds],
+            amountMinor: wire(l.amountMinor),
+          })),
+          reclassifications: bs.reclassifications.map((r) => ({
+            kind: r.kind,
+            amountMinor: wire(r.amountMinor),
+            detail: r.detail,
+          })),
+          assetMinor: wire(bs.assetMinor),
+          liabilityMinor: wire(bs.liabilityMinor),
+          equityMinor: wire(bs.equityMinor),
+          equityAndLiabilitiesMinor: wire(bs.equityAndLiabilitiesMinor),
+          balanced: bs.balanced,
+          differenceMinor: wire(bs.differenceMinor),
         };
       });
     }),

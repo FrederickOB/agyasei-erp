@@ -89,6 +89,8 @@ test('books: the P&L sheet renders, and the expense form opens', async ({ device
     ],
   }));
   api.answer('ledger.postingExceptions', () => ({ openCount: 0, exceptions: [] }));
+  // The expense form asks whether purchase tax is captured (off: no tax fields).
+  api.answer('books.settings', () => ({ capturePurchaseTax: false, changedAt: null, changedBy: null, reason: null }));
 
   await device.open();
   await device.goToOffice();

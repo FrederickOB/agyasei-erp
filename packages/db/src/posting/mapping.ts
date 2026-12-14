@@ -36,13 +36,26 @@ export interface MappingScope {
   readonly locationId: string;
   /** Optional narrower scope — a product category, where the rule has one. */
   readonly productCategoryId?: string | undefined;
+  /** An expense's category (0040). Ranks with a product category: most specific. */
+  readonly expenseCategoryId?: string | undefined;
+}
+
+/**
+ * The cache key for one resolution. A role resolves per (location, category),
+ * not per role: the same role on two lines at two locations — a cross-outlet
+ * payment's clearing pair, a payroll run across outlets — may map to two
+ * different accounts, and keying the answer by role alone hands every line the
+ * account of whichever line was resolved last.
+ */
+export function scopeKey(role: string, scope: MappingScope): string {
+  return [role, scope.locationId, scope.productCategoryId ?? '', scope.expenseCategoryId ?? ''].join('|');
 }
 
 export interface ResolvedAccount {
   readonly postingRole: string;
   readonly accountId: string;
   /** Which scope actually answered. Recorded so a surprise is diagnosable. */
-  readonly scopeKind: 'tenant' | 'location' | 'product_category';
+  readonly scopeKind: 'tenant' | 'location' | 'product_category' | 'expense_category';
   readonly mappingSetVersion: number;
 }
 
@@ -62,6 +75,7 @@ export class MissingMappingError extends Error {
     super(
       `no account is mapped for posting role ${postingRole} at location ${scope.locationId}` +
         `${scope.productCategoryId === undefined ? '' : ` (category ${scope.productCategoryId})`}` +
+        `${scope.expenseCategoryId === undefined ? '' : ` (expense category ${scope.expenseCategoryId})`}` +
         ` on ${businessDate}`,
     );
     this.name = 'MissingMappingError';
@@ -85,11 +99,13 @@ const RESOLVE_SQL = `
      and (effective_to is null or effective_to > $2::date)
      and (
        (scope_kind = 'product_category' and scope_id = $3::uuid)
+       or (scope_kind = 'expense_category' and scope_id = $5::uuid)
        or (scope_kind = 'location' and scope_id = $4::uuid)
        or scope_kind = 'tenant'
      )
    order by case scope_kind
               when 'product_category' then 0
+              when 'expense_category' then 0
               when 'location'         then 1
               else 2
             end,
@@ -105,13 +121,14 @@ export async function resolveAccount(
 ): Promise<ResolvedAccount> {
   const res = await tx.query<{
     account_id: string;
-    scope_kind: 'tenant' | 'location' | 'product_category';
+    scope_kind: 'tenant' | 'location' | 'product_category' | 'expense_category';
     mapping_set_version: number;
   }>(RESOLVE_SQL, [
     postingRole,
     businessDate,
     scope.productCategoryId ?? null,
     scope.locationId,
+    scope.expenseCategoryId ?? null,
   ]);
   const row = res.rows[0];
   if (row === undefined) throw new MissingMappingError(postingRole, scope, businessDate);
@@ -137,9 +154,13 @@ export async function resolveAccounts(
 ): Promise<{ resolved: Map<string, ResolvedAccount>; missing: MissingMappingError[] }> {
   const resolved = new Map<string, ResolvedAccount>();
   const missing: MissingMappingError[] = [];
+  const tried = new Set<string>();
   for (const { role, scope } of roles) {
+    const key = scopeKey(role, scope);
+    if (tried.has(key)) continue;
+    tried.add(key);
     try {
-      resolved.set(role, await resolveAccount(tx, role, scope, businessDate));
+      resolved.set(key, await resolveAccount(tx, role, scope, businessDate));
     } catch (err) {
       if (err instanceof MissingMappingError) missing.push(err);
       else throw err;

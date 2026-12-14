@@ -1,5 +1,6 @@
 import { router } from '../trpc.js';
 import { adminRouter } from './admin.js';
+import { booksRouter } from './books.js';
 import { cashSessionRouter } from './cash-session.js';
 import { catalogueRouter } from './catalogue.js';
 import { creditRouter } from './credit.js';
@@ -51,6 +52,7 @@ export const appRouter = router({
   // Phase 3 Track A's read surface. Read-only by construction — every
   // procedure is a query, and no write capability exists (see ledger.ts).
   ledger: ledgerRouter,
+  books: booksRouter, // how the books record things — tenant configuration (0040)
   // Business expenses and the MANAGEMENT P&L sheet (0033). Operational records only — nothing posts to the GL.
   expenses: expensesRouter,
   // Go-live work package B: users, assignments, roles, devices (02 §2.4–§2.7).

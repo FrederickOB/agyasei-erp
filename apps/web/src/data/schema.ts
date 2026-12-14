@@ -276,6 +276,13 @@ export const LOCAL_TABLES: readonly LocalTableDef[] = [
       t('updated_at'),
     ],
   },
+  {
+    // Append-only; the latest row by created_at is the current setting, and no
+    // row at all means OFF (0040). Read by the receiving form, offline.
+    name: 'books_setting',
+    localOnly: false,
+    columns: [t('tenant_id'), i('capture_purchase_tax'), t('created_at')],
+  },
   // -- bucket: jurisdiction_pack (platform rows; id = code / composite) --
   {
     name: 'jurisdiction',
