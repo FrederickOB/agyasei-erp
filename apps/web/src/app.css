@@ -3874,6 +3874,12 @@ button {
 .books-result dd { color: var(--text); }
 .books-ok { background: var(--ok-tint); color: var(--ok-ink); padding: var(--s-2); border-radius: var(--r-1); }
 .books-attn { background: var(--attn-tint); color: var(--attn-ink); padding: var(--s-2); border-radius: var(--r-1); font-weight: 600; }
+.books-section th { text-align: left; padding-top: var(--s-3); font-weight: 700; }
+.books-subtotal td { font-weight: 600; border-top: 1px solid var(--border); }
+.books-derived td { font-style: italic; }
+.books-asat { display: inline-flex; align-items: center; gap: var(--s-2); }
+.books-reclass { color: var(--text-muted); font-size: 0.875rem; }
+.books-reclass h3 { font-size: 0.875rem; margin: 0 0 var(--s-1); }
 .books-attn-list { color: var(--attn-ink); }
 .books-empty {
   display: flex; flex-direction: column; gap: var(--s-2); align-items: flex-start;
@@ -3887,6 +3893,48 @@ button {
   border-radius: var(--r-2); padding: var(--s-3);
 }
 .books-exceptions ul { margin: var(--s-1) 0 0; padding-left: 1.2em; font-size: 0.875rem; }
+.books-setting {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2);
+  padding: var(--s-3);
+}
+.books-setting p { margin: var(--s-1) 0 0; max-width: 60ch; }
+
+/* ─── ACCOUNTING RECORDS (Books, Records tab) ──────────────────────────────
+   One card per document, closed until opened so no panel queries what it
+   does not show. The head is the whole card's width so it is an easy target
+   on a tablet; forms reuse the expense form's fields. */
+.books-records { display: flex; flex-direction: column; gap: 12px; }
+.books-record { padding: 0; overflow: hidden; }
+.books-record-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-3);
+  width: 100%; padding: var(--s-3); background: none; border: 0; text-align: left; cursor: pointer;
+  min-height: 56px;
+}
+.books-record-head > span { display: flex; flex-direction: column; gap: 2px; }
+.books-record-body {
+  display: flex; flex-direction: column; gap: var(--s-2);
+  padding: 0 var(--s-3) var(--s-3); border-top: 1px solid var(--border);
+}
+.books-record-body > :first-child { margin-top: var(--s-3); }
+.books-record-form { display: flex; flex-direction: column; gap: var(--s-2); }
+.books-record-form h4 { margin: var(--s-2) 0 0; }
+.books-record-form .office-btn { align-self: flex-start; }
+.books-check { display: flex; align-items: flex-start; gap: var(--s-2); min-height: 44px; }
+.books-check input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+.books-rates {
+  display: flex; flex-direction: column; gap: var(--s-2);
+  border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-2) var(--s-3);
+}
+.books-typed-line { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.books-typed-line .expense-input { flex: 1 1 160px; }
+.books-record-form .office-btn-soft { align-self: flex-start; }
+/* Group C: the register, loans and recent documents, read as plain rows. */
+.books-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.books-table th { text-align: left; font-weight: 600; color: var(--text-2, inherit); padding: var(--s-1) var(--s-2); border-bottom: 1px solid var(--border); }
+.books-table td { padding: var(--s-1) var(--s-2); border-bottom: 1px solid var(--border); }
+.books-table td.tabular { text-align: right; }
+.books-list { margin: 0; padding-left: var(--s-3); display: flex; flex-direction: column; gap: 4px; }
 
 /* ─── THE P&L SHEET AND EXPENSES (Books, first tab) ─────────────────────────
    The management P&L and the expense list, in the office's light SaaS dress:

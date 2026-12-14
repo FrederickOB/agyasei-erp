@@ -103,7 +103,22 @@ export const CAPABILITY = {
    * through the owner expansion. Read-only: no write capability exists.
    */
   glView: 'gl.view',
-  /** Record (and void) a business expense for the management P&L. Online only; never a journal entry. */
+  /**
+   * Turn the books switches on and off — today, whether the receiving form
+   * asks for the supplier's input tax. Tenant-wide on the server; Accounts
+   * holds it in the template.
+   */
+  booksSettingsManage: 'books.settings.manage',
+  /**
+   * Record the accounting documents the ledger pre-fills (0041): payroll and
+   * tax payments, supplier invoices, landed costs, the credit-loss allowance,
+   * the opening position. Online only, tenant-wide.
+   */
+  booksRecord: 'books.record',
+  /** Confirm accounting policy and approve the chart — the qualified accountant's act (§2.8). */
+  booksPolicyConfirm: 'books.policy.confirm',
+  booksJournalPost: 'books.journal.post',
+  /** Record (and void) a business expense. Online only; the ledger sweep posts it, the person never writes the entry. */
   expenseRecord: 'expense.record',
   /**
    * Open a customer's credit account, amend its terms, and MOVE IT BETWEEN

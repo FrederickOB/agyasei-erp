@@ -10,6 +10,8 @@
  * reports.ts; its tests (test/reports.test.ts) pin the behaviour.
  */
 import { divRound } from '@erp/money';
+import { transferInValues, type TransferInValue } from '@erp/db';
+import type { Queryable } from './db.js';
 
 /**
  * Per (location, product) ledger aggregates, in the STOCKING unit.
@@ -22,6 +24,11 @@ import { divRound } from '@erp/money';
  * digits). It is exact, it is never rounded, it never becomes a column, and
  * it is converted to `bigint` the instant it reaches TypeScript — every
  * division below happens in `@erp/money` with an explicit mode (ADR-0004).
+ *
+ * Stock a location was SENT with no cost stated joins its costed pool at the
+ * value its transfer posted at — `withTransferIns`, below. Use
+ * `loadCostBasis`, which applies it; the bare SQL alone leaves a
+ * transfer-fed outlet with no basis.
  *
  * COGS counts SALE outflows net of SALE_RETURN inflows and NOTHING ELSE. A
  * TRANSFER_OUT is stock moving between two of the tenant's own locations, not
@@ -104,6 +111,52 @@ export function valueAt(row: CostBasisRow, qty: bigint): bigint {
   const numerator = BigInt(row.in_qty_cost_e4) * qty;
   const denominator = costedInQty * 10n ** BigInt(row.qty_scale + 4);
   return divRound(numerator, denominator, 'half-up');
+}
+
+/**
+ * Stock SENT to a location with no cost stated, folded into its cost basis
+ * at the value its transfer posted at (`transferInValues` in @erp/db — the
+ * one definition the ledger uses too). Without it an outlet stocked only by
+ * transfers has no basis at all, and every one of its products is counted
+ * as missing one.
+ *
+ * A transfer of a product no location has ever costed brings nothing in:
+ * it is not valued, so it cannot be averaged. Pure; the rows are not mutated.
+ *
+ * Its quantity is already in `on_hand_qty` (the SQL sums every movement);
+ * only the COSTED pool changes:
+ *
+ *   costed_in_qty  += qty
+ *   in_qty_cost_e4 += value × 10^(scale + 4)
+ */
+export function withTransferIns(rows: readonly CostBasisRow[], values: readonly TransferInValue[]): CostBasisRow[] {
+  const sent = new Map<string, { qty: bigint; valueMinor: bigint }>();
+  for (const t of values) {
+    if (t.valueMinor === null) continue;
+    const k = `${t.locationId}|${t.productId}`;
+    const at = sent.get(k) ?? { qty: 0n, valueMinor: 0n };
+    sent.set(k, { qty: at.qty + t.qty, valueMinor: at.valueMinor + t.valueMinor });
+  }
+  return rows.map((r) => {
+    const t = sent.get(`${r.location_id}|${r.product_id}`);
+    if (t === undefined) return r;
+    return {
+      ...r,
+      costed_in_qty: (BigInt(r.costed_in_qty) + t.qty).toString(),
+      in_qty_cost_e4: (BigInt(r.in_qty_cost_e4) + t.valueMinor * 10n ** BigInt(r.qty_scale + 4)).toString(),
+    };
+  });
+}
+
+/** COST_BASIS_SQL's rows for these locations, with the transfers they were sent folded in. */
+export async function loadCostBasis(
+  tx: Queryable,
+  locationIds: readonly string[],
+  from: string,
+  to: string,
+): Promise<CostBasisRow[]> {
+  const rows = (await tx.query<CostBasisRow>(COST_BASIS_SQL, [[...locationIds], from, to])).rows;
+  return withTransferIns(rows, await transferInValues(tx, { locationIds }));
 }
 
 export function costBasisByLocation(rows: CostBasisRow[]): Map<string, LocationCostBasis> {

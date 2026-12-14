@@ -87,6 +87,7 @@ import {
   recordGoodsReceipt,
   varianceOf,
   type ReceiptLineDraft,
+  type ReceiptTaxDraft,
   type ReceiptVariance,
 } from '../../data/mutations/recordGoodsReceipt';
 import { getOrCreateDeviceNode } from '../../data/queries/config';
@@ -112,6 +113,7 @@ import {
   type TakenDownSupplier,
 } from '../../data/queries/takedown';
 import { useLiveQuery } from '../../data/use-live-query';
+import { readPurchaseTaxSetup } from '../../data/queries/purchase-tax';
 import { recordBadgeLabel } from '../../lib/badges';
 import { createClaimedHlcClock, type ClaimedHlcClock } from '../../lib/hlc';
 import { formatBasisPointsAsPercent } from '../../lib/ratio';
@@ -430,6 +432,11 @@ function ReceiptForm({
   const [lines, setLines] = useState<readonly LineState[]>([]);
   const [unconvertible, setUnconvertible] = useState<readonly TakenDownLine[]>([]);
   const [deliveryNote, setDeliveryNote] = useState('');
+  // THE SUPPLIER'S TAX — asked for only when the tenant has switched it on
+  // (Books → settings), read from the synced setting so it holds offline.
+  const taxSetup = useLiveQuery(db, readPurchaseTaxSetup, []);
+  const [invoiceRef, setInvoiceRef] = useState('');
+  const [taxText, setTaxText] = useState<Readonly<Record<string, string>>>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // Adding an unordered line.
@@ -561,6 +568,33 @@ function ReceiptForm({
       });
     }
 
+    // Tax is optional per code: a blank field is no tax on that code, never a
+    // zero sent to the server. Any tax at all needs the invoice it came from —
+    // the contract refuses it otherwise, so it is said here first.
+    const taxes: ReceiptTaxDraft[] = [];
+    if (taxSetup?.capture === true) {
+      for (const c of taxSetup.codes) {
+        const text = (taxText[c.code] ?? '').trim();
+        if (text.length === 0) continue;
+        let minor: bigint;
+        try {
+          minor = parse(text, spec);
+        } catch {
+          setProblem(`${c.name}: enter the tax using digits, and a dot for any decimals.`);
+          return;
+        }
+        if (minor < 0n) {
+          setProblem(`${c.name}: tax on a purchase cannot be negative.`);
+          return;
+        }
+        if (minor > 0n) taxes.push({ taxCode: c.code, taxMinor: minor });
+      }
+      if (taxes.length > 0 && invoiceRef.trim().length === 0) {
+        setProblem('Tax was entered, so type the supplier\'s invoice number it is printed on.');
+        return;
+      }
+    }
+
     setProblem(null);
     setSaving(true);
     void recordGoodsReceipt(db, {
@@ -568,7 +602,9 @@ function ReceiptForm({
       supplierId: target.supplierId,
       ...(target.order === null ? {} : { purchaseOrderId: target.order.purchaseOrderId }),
       ...(deliveryNote.trim().length === 0 ? {} : { supplierDeliveryNoteRef: deliveryNote.trim() }),
+      ...(invoiceRef.trim().length === 0 ? {} : { supplierInvoiceRef: invoiceRef.trim() }),
       lines: drafts,
+      ...(taxes.length === 0 ? {} : { taxes }),
       hlc,
     }).then(
       (result) => {
@@ -588,7 +624,7 @@ function ReceiptForm({
         );
       },
     );
-  }, [db, deliveryNote, hlc, lines, onSigned, spec, target.order, target.supplierId]);
+  }, [db, deliveryNote, hlc, invoiceRef, lines, onSigned, spec, target.order, target.supplierId, taxSetup, taxText]);
 
   return (
     <form
@@ -620,6 +656,46 @@ function ReceiptForm({
           onChange={(e) => setDeliveryNote(e.currentTarget.value)}
         />
       </label>
+
+      {taxSetup?.capture === true ? (
+        <fieldset className="adjust-kinds" aria-label="Tax on the supplier's invoice">
+          <legend>Tax on the supplier&rsquo;s invoice</legend>
+          <label className="threshold-form-field">
+            <span>Their invoice number{taxSetup.codes.length > 0 ? ' (needed if you enter tax)' : ''}</span>
+            <input
+              type="text"
+              autoComplete="off"
+              value={invoiceRef}
+              aria-label="Supplier invoice number"
+              onChange={(e) => setInvoiceRef(e.currentTarget.value)}
+            />
+          </label>
+          {taxSetup.codes.map((c) => (
+            <label key={c.code} className="threshold-form-field">
+              <span>
+                {c.name}
+                {c.inputDeductible ? '' : ' — not recoverable, added to the cost of the goods'}
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                className="tabular"
+                placeholder="0.00"
+                value={taxText[c.code] ?? ''}
+                aria-label={`${c.name} on this invoice`}
+                onChange={(e) => {
+                  const value = e.currentTarget.value;
+                  setTaxText((current) => ({ ...current, [c.code]: value }));
+                }}
+              />
+            </label>
+          ))}
+          <p className="adjust-kind-note">
+            Copy each amount from the invoice as printed. Leave a line blank if the invoice shows none.
+          </p>
+        </fieldset>
+      ) : null}
 
       {unconvertible.length === 0 ? null : (
         <p className="device-gate-error" role="alert">

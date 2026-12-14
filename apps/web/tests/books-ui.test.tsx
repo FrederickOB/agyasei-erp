@@ -80,32 +80,60 @@ describe('rule 1 — an empty ledger is a state with a reason', () => {
   });
 });
 
-describe('rule 2 — the mid-year gap is shown and explained, never hidden', () => {
+describe('rule 2 — the balance sheet is as at a date, and is never forced to balance', () => {
+  const line = (over: Record<string, unknown>) => ({
+    key: 'k', label: 'Till cash', section: 'ASSET', kind: 'account', code: '1000',
+    accountIds: ['018f3a1e-0000-7000-8000-0000000000a1'], amountMinor: '0', ...over,
+  });
   const BS = {
     accountCount: 7,
-    rows: [statementRow({ accountType: 'ASSET', code: '1000', name: 'Till', amountMinor: '824000', netDebitMinor: '824000' })],
-    assetMinor: '824000', liabilityMinor: '103000', equityMinor: '0',
-    gapMinor: '206000', reconciles: true, resultMinor: '206000',
+    asAt: '2026-12-14',
+    fiscalYear: { code: 'FY27', startsOn: '2026-08-01', endsOn: '2027-07-31' },
+    indicative: false,
+    lines: [
+      line({ key: 'account:till', amountMinor: '824000' }),
+      line({ key: 'overdraft:bank', label: 'Bank — overdrawn', section: 'LIABILITY', kind: 'overdraft', code: '1200', amountMinor: '103000' }),
+      line({ key: 'customer_deposits', label: 'Customer deposits and advances', section: 'LIABILITY', kind: 'customer_deposits', code: null, amountMinor: '15000' }),
+      line({ key: 'profit_for_year', label: 'Profit for the year', section: 'EQUITY', kind: 'profit_for_year', code: null, accountIds: [], amountMinor: '706000' }),
+    ],
+    reclassifications: [
+      { kind: 'overdraft', amountMinor: '103000', detail: '1200 Bank has a credit balance, so it is shown as an overdraft.' },
+    ],
+    assetMinor: '824000', liabilityMinor: '118000', equityMinor: '706000',
+    equityAndLiabilitiesMinor: '824000', balanced: true, differenceMinor: '0',
   };
 
-  it('names the gap as unclosed profit that agrees with the P&L', async () => {
+  it('shows profit for the year in equity and says the sheet balances', async () => {
     renderBooks({
-      'ledger.balanceSheet': { ok: true, json: BS },
+      'ledger.balanceSheetAsAt': { ok: true, json: BS },
       'ledger.postingExceptions': { ok: true, json: NO_EXCEPTIONS },
     });
     fireEvent.click(await screen.findByRole('button', { name: /Balance sheet/ }));
     const status = await screen.findByRole('status');
-    expect(status.textContent).toMatch(/unclosed\s+profit/i);
-    expect(status.textContent).toMatch(/agrees with the profit & loss exactly/i);
+    expect(status.textContent).toMatch(/equal equity and liabilities exactly/i);
+    expect(screen.getByText('Profit for the year')).toBeTruthy();
+    expect(screen.getByText('Bank — overdrawn')).toBeTruthy();
+    expect(screen.getByText('Customer deposits and advances')).toBeTruthy();
+    expect(screen.getByText(/FY27/)).toBeTruthy();
   });
 
-  it('…and when the statements DISAGREE, it says so as the failure it is', async () => {
+  it('lists what was reclassified, so nothing moves silently', async () => {
     renderBooks({
-      'ledger.balanceSheet': { ok: true, json: { ...BS, reconciles: false, resultMinor: '999' } },
+      'ledger.balanceSheetAsAt': { ok: true, json: BS },
       'ledger.postingExceptions': { ok: true, json: NO_EXCEPTIONS },
     });
     fireEvent.click(await screen.findByRole('button', { name: /Balance sheet/ }));
-    expect((await screen.findByRole('status')).textContent).toMatch(/STATEMENTS DISAGREE/);
+    const list = await screen.findByRole('region', { name: 'Reclassifications' });
+    expect(list.textContent).toMatch(/shown as an overdraft/);
+  });
+
+  it('…and when it does NOT balance, it says so with the difference, as the failure it is', async () => {
+    renderBooks({
+      'ledger.balanceSheetAsAt': { ok: true, json: { ...BS, balanced: false, differenceMinor: '999' } },
+      'ledger.postingExceptions': { ok: true, json: NO_EXCEPTIONS },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Balance sheet/ }));
+    expect((await screen.findByRole('status')).textContent).toMatch(/DOES NOT BALANCE/);
   });
 });
 

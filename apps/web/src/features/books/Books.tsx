@@ -4,8 +4,9 @@
  *
  * The first tab, the P&L SHEET (./ProfitSheet.tsx), is the founder's "actual
  * P&L": sales, cost of goods sold and recorded expenses, computed from
- * operational records. It is NOT the ledger — expenses are operational records
- * and nothing they do posts — and it says so on its face. The ledger tabs
+ * operational records. It is NOT the ledger — it reads the operational records
+ * directly, whether or not the sweep has posted them yet (expenses and goods
+ * receipts now do post) — and it says so on its face. The ledger tabs
  * below keep every rule they had:
  *
  * Three rules, in order of how expensive they are to break:
@@ -16,12 +17,14 @@
  *    exactly that — including WHY, because "no data" with no reason reads as
  *    a bug and trains people to refresh instead of to act.
  *
- * 2. THE MID-YEAR BALANCE SHEET DOES NOT BALANCE, AND THE COPY SAYS SO. The
- *    period's profit sits in income and expense until year-end close, so
- *    assets − (liabilities + equity) equals the P&L result — the identity
- *    that DOES hold every day. A screen that hid the gap, or worse "fixed"
- *    it, would be lying about the one number the §2.8 reviewer will check
- *    first.
+ * 2. THE BALANCE SHEET IS AS AT A DATE AND IS NEVER FORCED TO BALANCE. Profit
+ *    for the year is DERIVED (revenue less expenses from the year's start to
+ *    the date) and earlier years not yet closed sit in retained earnings, so
+ *    a sound ledger balances mid-year without a close. When it does not, the
+ *    screen says so with the difference — a screen that hid it, or "fixed"
+ *    it, would be lying about the one number the §2.8 reviewer checks first.
+ *    Customers in credit, net tax and overdrafts are reclassified for
+ *    presentation and LISTED, so nothing moves silently.
  *
  * 3. OPEN POSTING EXCEPTIONS ARE THE HEADLINE, NOT A FOOTNOTE. Each one is a
  *    settled document with no journal entry — revenue missing from the books
@@ -31,10 +34,12 @@
  */
 import { useState, type ReactNode } from 'react';
 import {
-  fetchBalanceSheet,
+  fetchBalanceSheetAsAt,
   fetchPostingExceptions,
   fetchProfitAndLoss,
   fetchTrialBalance,
+  type PresentedLine,
+  type PresentedSection,
   type StatementRow,
 } from '../../data/api/ledger';
 import type { ApiCallOptions } from '../../data/api/client';
@@ -44,10 +49,12 @@ import { Money } from '../../money/Money';
 import { Icon } from '../../ui/Icon';
 import { FetchedAt, ServerPending, ServerUnavailable } from '../shell/ServerAnswer';
 import { ProfitSheetView } from './ProfitSheet';
+import { BooksRecords } from './BooksRecords';
+import { PurchaseTaxSwitch } from './BooksSettings';
 
 const WHAT = 'The books';
 
-type Tab = 'pl-sheet' | 'trial-balance' | 'profit-and-loss' | 'balance-sheet';
+type Tab = 'pl-sheet' | 'trial-balance' | 'profit-and-loss' | 'balance-sheet' | 'records';
 
 function EmptyLedger({ openExceptions }: { readonly openExceptions: number }): ReactNode {
   return (
@@ -170,54 +177,138 @@ function ProfitAndLossView({ apiOptions }: { readonly apiOptions: ApiCallOptions
   );
 }
 
+/** This device's calendar date — a default for the picker, never a trading day. */
+function localToday(): string {
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const SECTION_TITLE: Record<PresentedSection, string> = {
+  ASSET: 'Assets',
+  LIABILITY: 'Liabilities',
+  EQUITY: 'Equity',
+};
+
+function SheetSection({
+  section,
+  lines,
+  totalMinor,
+}: {
+  readonly section: PresentedSection;
+  readonly lines: readonly PresentedLine[];
+  readonly totalMinor: bigint;
+}): ReactNode {
+  return (
+    <>
+      <tr className="books-section">
+        <th colSpan={3} scope="rowgroup">
+          {SECTION_TITLE[section]}
+        </th>
+      </tr>
+      {lines.map((l) => (
+        <tr key={l.key} className={l.kind === 'account' ? undefined : 'books-derived'}>
+          <td className="tabular">{l.code ?? ''}</td>
+          <td>{l.label}</td>
+          <td className="numeric">
+            <Money amount={l.amountMinor} />
+          </td>
+        </tr>
+      ))}
+      <tr className="books-subtotal">
+        <td />
+        <td>Total {SECTION_TITLE[section].toLowerCase()}</td>
+        <td className="numeric">
+          <Money amount={totalMinor} />
+        </td>
+      </tr>
+    </>
+  );
+}
+
 function BalanceSheetView({ apiOptions }: { readonly apiOptions: ApiCallOptions }): ReactNode {
-  const { state, refresh } = useApiQuery(() => fetchBalanceSheet({}, apiOptions), [apiOptions]);
+  const [asAt, setAsAt] = useState(localToday);
+  const { state, refresh } = useApiQuery(
+    () => fetchBalanceSheetAsAt({ asAt }, apiOptions),
+    [apiOptions, asAt],
+  );
+  const picker = (
+    <label className="books-asat">
+      As at <input type="date" value={asAt} onChange={(e) => e.target.value !== '' && setAsAt(e.target.value)} />
+    </label>
+  );
   if (state.status === 'loading') return <ServerPending shape="table" what={WHAT} rows={4} slow={state.slow} />;
   if (state.status === 'failed') {
-    return <ServerUnavailable what={WHAT} failure={state.failure} onRetry={refresh} />;
+    return (
+      <div className="books-statement">
+        {picker}
+        <ServerUnavailable what={WHAT} failure={state.failure} onRetry={refresh} />
+      </div>
+    );
   }
   const bs = state.data;
   if (bs.accountCount === 0) return <EmptyLedger openExceptions={0} />;
+  const of = (section: PresentedSection) => bs.lines.filter((l) => l.section === section);
   return (
     <div className="books-statement">
-      <dl className="books-totals">
-        <div>
-          <dt>Assets</dt>
-          <dd>
-            <Money amount={bs.assetMinor} />
-          </dd>
-        </div>
-        <div>
-          <dt>Liabilities</dt>
-          <dd>
-            <Money amount={bs.liabilityMinor} />
-          </dd>
-        </div>
-        <div>
-          <dt>Equity</dt>
-          <dd>
-            <Money amount={bs.equityMinor} />
-          </dd>
-        </div>
-      </dl>
-      {/* The gap is SHOWN, with its explanation — never hidden, never "fixed".
-          It is the unclosed profit, and it must equal the P&L result. */}
-      <p className={bs.reconciles ? 'books-ok' : 'books-attn'} role="status">
-        {bs.reconciles ? (
+      {picker}
+      <p className="books-note">
+        Financial year {bs.fiscalYear.code} ({bs.fiscalYear.startsOn} to {bs.fiscalYear.endsOn}).
+        Profit for the year runs from the start of the year to this date; earlier years not yet
+        closed are shown in retained earnings.
+      </p>
+      {/* Never hidden, never forced: a sheet that does not balance is a ledger
+          defect, and says so with the difference. */}
+      <p className={bs.balanced ? 'books-ok' : 'books-attn'} role="status">
+        {bs.balanced ? (
           <>
-            The difference of <Money amount={bs.gapMinor} /> is this year&rsquo;s unclosed{' '}
-            {bs.gapMinor < 0n ? 'loss' : 'profit'}, and it agrees with the profit &amp; loss
-            exactly. The statements describe one set of books.
+            Assets of <Money amount={bs.assetMinor} /> equal equity and liabilities exactly.
           </>
         ) : (
           <>
-            THE STATEMENTS DISAGREE: the balance sheet gap is <Money amount={bs.gapMinor} /> but
-            the profit &amp; loss says <Money amount={bs.resultMinor} />. One of them is wrong,
-            and this must be resolved before anything is closed.
+            THE BALANCE SHEET DOES NOT BALANCE: assets exceed equity and liabilities by{' '}
+            <Money amount={bs.differenceMinor} />. Something is recorded wrongly, and it must be
+            found before anything is closed.
           </>
         )}
       </p>
-      <StatementTable rows={bs.rows} />
+      {bs.indicative ? (
+        <p className="books-note">
+          Narrowed to some locations: shared accounts such as the bank are not any one outlet&rsquo;s,
+          so this is a guide, not a statement.
+        </p>
+      ) : null}
+      <table className="books-table">
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Line</th>
+            <th className="numeric">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          <SheetSection section="ASSET" lines={of('ASSET')} totalMinor={bs.assetMinor} />
+          <SheetSection section="LIABILITY" lines={of('LIABILITY')} totalMinor={bs.liabilityMinor} />
+          <SheetSection section="EQUITY" lines={of('EQUITY')} totalMinor={bs.equityMinor} />
+          <tr className="books-subtotal">
+            <td />
+            <td>Total equity and liabilities</td>
+            <td className="numeric">
+              <Money amount={bs.equityAndLiabilitiesMinor} />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      {bs.reclassifications.length === 0 ? null : (
+        <section className="books-reclass" aria-label="Reclassifications">
+          <h3>Shown differently from the ledger</h3>
+          <ul>
+            {bs.reclassifications.map((r) => (
+              <li key={r.kind}>{r.detail}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       <FetchedAt atMs={state.fetchedAtMs} />
     </div>
   );
@@ -273,6 +364,8 @@ export function Books({
         </section>
       ) : null}
 
+      <PurchaseTaxSwitch apiOptions={apiOptions} permissions={permissions} />
+
       <nav className="books-tabs" aria-label="Statements">
         {(
           [
@@ -280,6 +373,7 @@ export function Books({
             ['trial-balance', 'Trial balance'],
             ['profit-and-loss', 'Ledger P&L'],
             ['balance-sheet', 'Balance sheet'],
+            ['records', 'Records'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -298,6 +392,7 @@ export function Books({
       {tab === 'trial-balance' ? <TrialBalanceView apiOptions={apiOptions} /> : null}
       {tab === 'profit-and-loss' ? <ProfitAndLossView apiOptions={apiOptions} /> : null}
       {tab === 'balance-sheet' ? <BalanceSheetView apiOptions={apiOptions} /> : null}
+      {tab === 'records' ? <BooksRecords apiOptions={apiOptions} permissions={permissions} /> : null}
     </section>
   );
 }

@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@erp/money": "workspace:*",
     "drizzle-orm": "^0.36.4"
   },
   "devDependencies": {

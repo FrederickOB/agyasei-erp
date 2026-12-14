@@ -9,7 +9,38 @@
  *   ops.lost_write_control       daily    receipt-number continuity (§9.4's nearest equivalent)
  *   ops.sync_health              15 min   the §9.4 pilot signals → alerts
  */
-import { deterministicUuid, sweepClosedCashSessions, sweepSaleReturns, sweepSettledSales, uuidv7 } from '@erp/db';
+import {
+  deterministicUuid,
+  sweepClosedCashSessions,
+  sweepExpenses,
+  sweepGoodsReceipts,
+  sweepPayroll,
+  sweepSaleReturns,
+  sweepSettledSales,
+  sweepWriteOffs,
+  sweepCreditLossAllowance,
+  sweepLandedCosts,
+  sweepOpeningBalances,
+  sweepPayrollPayments,
+  sweepSupplierInvoices,
+  sweepTaxSettlements,
+  sweepDepreciationRuns,
+  sweepEquityEvents,
+  sweepFixedAssetDisposals,
+  sweepFixedAssets,
+  sweepIncomeTax,
+  sweepInventoryWriteDowns,
+  sweepLoanRepayments,
+  sweepLoans,
+  sweepManualJournals,
+  sweepPurchaseReturns,
+  sweepSupplierPayments,
+  sweepStockAdjustments,
+  sweepStockTransfers,
+  sweepDirectReceipts,
+  sweepLateOpeningCounts,
+  uuidv7,
+} from '@erp/db';
 import type { AlertSignal } from '../alerts.js';
 import { digestTables, MONEY_PATH_TABLES } from '../digest.js';
 import { receiptContinuity } from '../monitoring/receipt-continuity.js';
@@ -36,7 +67,7 @@ function failures(failed: Map<string, { code: string | null; message: string }>)
 export function postingSweepJob(): JobDefinition {
   return defineJob({
     name: 'ledger.posting_sweep',
-    description: 'Post settled sales, voids and returns, and closed tills (banking and count variance), that have no journal entry (05 §5.6.1). Tenants without a ledger calendar are skipped.',
+    description: 'Post settled sales, voids and returns, closed tills, goods receipts, expenses, returned payroll, write-offs, and the books documents (opening position, landed costs, supplier invoices, payroll and tax payments, credit-loss allowance) that have no journal entry (05 §5.6.1). Tenants without a ledger calendar are skipped.',
     intervalSeconds: 3600,
     async run(ctx) {
       let skipped = 0;
@@ -102,6 +133,53 @@ export function postingSweepJob(): JobDefinition {
           t.duplicates += r.duplicates;
           t.exceptions += r.exceptions;
           if (r.examined < SWEEP_BATCH || r.posted === 0) break;
+        }
+        // Group A (0040): goods receipts (stock at cost, with the supplier's
+        // tax), expenses and their voids, bureau-returned payroll, and
+        // receivables written off. Each is its own drain, in this order so
+        // stock is in the books before anything that relieves it.
+        //
+        // Group B (0041) after them: the opening position, landed costs,
+        // supplier invoices (which clear the receipts' GRNI), payroll payments
+        // (after the payroll they pay), tax settlements and the credit-loss
+        // allowance.
+        //
+        // Group C (0042) last: equity, loans, the asset register (bought,
+        // depreciated, disposed), supplier payments and debit notes (after the
+        // invoices they settle or reduce), manual journals, and the
+        // accountant's write-down and income-tax figures.
+        //
+        // Stock transfers and adjustments (0043) post nothing until the
+        // costing method is confirmed (Q16); once it is, they post at their
+        // own dates' averages, which come from the stock ledger — so their
+        // place in the order is immaterial. Direct receipts and late opening
+        // counts (0045) post at once when they state a cost, and otherwise
+        // wait the same way. They run before supplier invoices: an invoice
+        // matched to an uncosted direct receipt clears what that receipt
+        // POSTED, so the receipt goes first.
+        for (const sweep of [
+          sweepGoodsReceipts, sweepExpenses, sweepPayroll, sweepWriteOffs,
+          sweepDirectReceipts, sweepLateOpeningCounts, sweepStockTransfers, sweepStockAdjustments,
+          sweepOpeningBalances, sweepLandedCosts, sweepSupplierInvoices,
+          sweepPayrollPayments, sweepTaxSettlements, sweepCreditLossAllowance,
+          sweepEquityEvents, sweepLoans, sweepLoanRepayments, sweepFixedAssets,
+          sweepDepreciationRuns, sweepFixedAssetDisposals, sweepSupplierPayments,
+          sweepPurchaseReturns, sweepManualJournals, sweepInventoryWriteDowns, sweepIncomeTax,
+        ]) {
+          for (let pass = 0; pass < SWEEP_MAX_PASSES && !ctx.signal.aborted; pass += 1) {
+            const r = await sweep(ctx.runner, {
+              tenantId,
+              postedBy: POSTING_SWEEP_ACTOR,
+              postingRuleVersion: POSTING_RULE_VERSION,
+              limit: SWEEP_BATCH,
+            });
+            t.passes += 1;
+            t.examined += r.examined;
+            t.posted += r.posted;
+            t.duplicates += r.duplicates;
+            t.exceptions += r.exceptions;
+            if (r.examined < SWEEP_BATCH || r.posted === 0) break;
+          }
         }
         exceptions += t.exceptions;
         perTenant[tenantId] = t;

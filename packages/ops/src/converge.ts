@@ -61,6 +61,7 @@ export const POWERSYNC_PUBLICATION_TABLES: readonly string[] = [
   // calendar in tenant_reference, sessions and tender rows in location_ops.
   'app.tender_method',
   'app.accounting_period',
+  'app.books_setting',
   'app.cash_session',
   'app.sale_tender',
   'app.customer',

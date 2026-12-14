@@ -16,7 +16,7 @@
  * mistake §5.2.1 exists to prevent.
  */
 import { z } from 'zod';
-import { zUuid } from './wire.js';
+import { mutationEnvelope, zBusinessDate, zUuid } from './wire.js';
 
 export const statementQueryInput = z
   .object({
@@ -30,6 +30,20 @@ export const statementQueryInput = z
   .strict();
 export type StatementQueryInput = z.input<typeof statementQueryInput>;
 
+/**
+ * The balance sheet AS AT a date: every posted entry dated up to it,
+ * presented with profit for the year, retained earnings and the
+ * reclassifications (customer deposits, net tax, overdrafts).
+ */
+export const balanceSheetAsAtInput = z
+  .object({
+    asAt: zBusinessDate,
+    /** Narrow to locations. A narrowed sheet is indicative only. */
+    locationIds: z.array(zUuid).min(1).optional(),
+  })
+  .strict();
+export type BalanceSheetAsAtInput = z.input<typeof balanceSheetAsAtInput>;
+
 export const listPostingExceptionsInput = z
   .object({
     /** Default: only the open ones — the close gate's population. */
@@ -42,3 +56,17 @@ export type ListPostingExceptionsInput = z.input<typeof listPostingExceptionsInp
 /** The five account types, as the schema constrains them. Platform vocabulary. */
 export const ACCOUNT_TYPES = ['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE'] as const;
 export type AccountTypeWire = (typeof ACCOUNT_TYPES)[number];
+
+/**
+ * Change a books setting (0040). For now there is one: whether goods receipts
+ * capture the VAT on the supplier's invoice. Every change is a new row in the
+ * setting's history, with who made it and, optionally, why.
+ */
+export const setPurchaseTaxCaptureInput = z
+  .object({
+    ...mutationEnvelope,
+    enabled: z.boolean(),
+    reason: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+export type SetPurchaseTaxCaptureInput = z.input<typeof setPurchaseTaxCaptureInput>;

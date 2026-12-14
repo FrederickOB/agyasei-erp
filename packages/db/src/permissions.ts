@@ -81,6 +81,13 @@ export const PERMISSION_CODES = [
   'credit.policy.manage',
 
   'gl.view',
+  // Migration 0040: change how the books record things (purchase-tax capture).
+  'books.settings.manage',
+  // Migration 0041: record accounting documents; confirm policy and approve the chart.
+  'books.record',
+  'books.policy.confirm',
+  // Migration 0042: manual journals and the accountant's figures (write-down, income tax).
+  'books.journal.post',
   // Migration 0033: record (and void) a business expense — an OPERATIONAL
   // record for the management P&L, never a journal entry (Track B is blocked).
   'expense.record',

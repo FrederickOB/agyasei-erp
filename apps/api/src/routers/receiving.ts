@@ -132,6 +132,43 @@ import { openConflictReview } from './sequence.js';
  */
 const RECEIPT_SOURCE_KIND = 'RECEIPT';
 
+/** One validated tax line of a receipt (0040). */
+interface ReceiptTax {
+  readonly taxCode: string;
+  readonly taxMinor: bigint;
+  readonly inputDeductible: boolean;
+}
+
+/**
+ * Validate a receipt's tax lines against the tenant's OWN jurisdiction pack
+ * and snapshot each code's deductibility. An unknown code is refused: it is a
+ * typing error or another jurisdiction's code, and neither may reach the books.
+ */
+export async function receiptTaxes(
+  tx: Queryable,
+  taxes: readonly { taxCode: string; taxMinor: bigint }[],
+): Promise<ReceiptTax[]> {
+  if (taxes.length === 0) return [];
+  const known = await tx.query<{ code: string; input_deductible: boolean }>(
+    `select tc.code, tc.input_deductible
+       from platform.tax_code tc
+       join platform.tenant t on t.jurisdiction_code = tc.jurisdiction_code
+      where t.id = app.current_tenant() and tc.code = any($1::text[])`,
+    [taxes.map((t) => t.taxCode)],
+  );
+  const deductible = new Map(known.rows.map((r) => [r.code, r.input_deductible]));
+  return taxes.map((t) => {
+    const flag = deductible.get(t.taxCode);
+    if (flag === undefined) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `UNKNOWN_TAX_CODE: ${t.taxCode} is not a tax code of this business's jurisdiction.`,
+      });
+    }
+    return { taxCode: t.taxCode, taxMinor: t.taxMinor, inputDeductible: flag };
+  });
+}
+
 /**
  * The conflict class 04 §4.4.4 names for a confirmed quantity that sits
  * further from its own conversion than the unit's tolerance allows, and
@@ -665,6 +702,19 @@ export const receivingRouter = router({
             };
           }
 
+          // ---- the supplier's tax (0040) ----------------------------------
+          //
+          // Each code must be one of THIS tenant's jurisdiction's codes, and
+          // whether the pack calls it input-deductible is snapshotted onto the
+          // row now, so a later pack change cannot restate a March receipt.
+          //
+          // The books setting is deliberately NOT consulted. A device decides
+          // whether to show the tax fields from its cached copy of the
+          // setting; a receipt it queued while the cache was stale still
+          // carries what the supplier's invoice charged, and refusing it here
+          // would dead-letter goods that are physically in the yard.
+          const taxRows = await receiptTaxes(tx, input.taxes ?? []);
+
           const goodsReceiptId = deterministicUuid(key, 'goods_receipt');
           const reasonId = deterministicUuid(tenantId, 'api', `movement_reason:${RECEIPT_SOURCE_KIND}`);
           const userId = ctx.identity.userId;
@@ -679,6 +729,12 @@ export const receivingRouter = router({
             receivedAt,
             supplierDeliveryNoteRef: input.supplierDeliveryNoteRef ?? null,
             supplierInvoiceRef: input.supplierInvoiceRef ?? null,
+            /** The supplier's tax as entered, per code, with the pack's deductibility snapshotted. */
+            taxes: taxRows.map((t) => ({
+              taxCode: t.taxCode,
+              taxMinor: wire(t.taxMinor),
+              inputDeductible: t.inputDeductible,
+            })),
             /**
              * The truck can be diverted. A receipt at a location the order did
              * not name is recorded and FLAGGED, never refused — the goods are
@@ -784,6 +840,24 @@ export const receivingRouter = router({
                   input.notes ?? null,
                 ],
               );
+
+              for (const t of taxRows) {
+                await atx.query(
+                  `insert into app.goods_receipt_tax_line
+                     (tenant_id, id, write_id, hlc, goods_receipt_id, tax_code, tax_minor, input_deductible)
+                   values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+                  [
+                    tenantId,
+                    deterministicUuid(key, 'goods_receipt_tax_line', t.taxCode),
+                    key,
+                    clock.next(),
+                    goodsReceiptId,
+                    t.taxCode,
+                    wire(t.taxMinor),
+                    t.inputDeductible,
+                  ],
+                );
+              }
 
               for (const l of planned) {
                 await atx.query(

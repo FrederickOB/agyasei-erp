@@ -166,6 +166,13 @@ export interface ReceiptLineDraft {
   readonly notes?: string | undefined;
 }
 
+/** The supplier's tax on this invoice, one amount per code, as entered. */
+export interface ReceiptTaxDraft {
+  readonly taxCode: string;
+  /** Minor units, > 0. A code with no tax on it is left out, never sent as 0. */
+  readonly taxMinor: bigint;
+}
+
 export interface ReceiptPayloadInput {
   /** The idempotency key, minted when the form opened (§8.2). */
   readonly goodsReceiptId: string;
@@ -177,6 +184,7 @@ export interface ReceiptPayloadInput {
   readonly supplierInvoiceRef?: string | undefined;
   readonly notes?: string | undefined;
   readonly lines: readonly ReceiptLineDraft[];
+  readonly taxes?: readonly ReceiptTaxDraft[] | undefined;
   readonly claimedHlc?: string | undefined;
   readonly createdAt: string;
 }
@@ -241,6 +249,11 @@ export function buildReceiptPayload(input: ReceiptPayloadInput): BuiltReceiptPay
       : { supplierInvoiceRef: input.supplierInvoiceRef }),
     ...(input.notes === undefined || input.notes.length === 0 ? {} : { notes: input.notes }),
     lines,
+    // Decimal strings, like every other amount on the wire (ADR-0004). The
+    // contract refuses tax without the supplier's invoice number.
+    ...(input.taxes === undefined || input.taxes.length === 0
+      ? {}
+      : { taxes: input.taxes.map((t) => ({ taxCode: t.taxCode, taxMinor: t.taxMinor.toString() })) }),
   };
 
   let payloadJson: string;
@@ -273,6 +286,7 @@ export interface RecordReceiptInput {
   readonly supplierInvoiceRef?: string | undefined;
   readonly notes?: string | undefined;
   readonly lines: readonly ReceiptLineDraft[];
+  readonly taxes?: readonly ReceiptTaxDraft[] | undefined;
   readonly hlc: ClaimedHlcClock;
   readonly nowIso?: string;
   /** An asserted trading day; derived from the location's timezone otherwise. */
@@ -329,6 +343,7 @@ export async function recordGoodsReceipt(
       supplierInvoiceRef: input.supplierInvoiceRef,
       notes: input.notes,
       lines: input.lines,
+      taxes: input.taxes,
       claimedHlc,
       createdAt: nowIso,
     });

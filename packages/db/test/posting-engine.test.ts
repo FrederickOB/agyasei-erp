@@ -306,6 +306,38 @@ describe('rule 4 through the engine — the AR clears where the obligation lives
   });
 });
 
+describe('a role mapped per location resolves per LINE, not once per entry', () => {
+  it('the same role at two locations lands on each location\'s own account', async () => {
+    // Sunyani keeps its own clearing account; Techiman uses the tenant default.
+    // Resolved once per role, the later line's mapping would win for both.
+    const sunyaniClearing = await db.withTenant(TENANT_A, async (tx) => {
+      const id = await account(tx, TENANT_A, { code: '1901', type: 'ASSET' });
+      await tx.query(
+        `insert into app.gl_account_mapping
+           (tenant_id, id, posting_role, scope_kind, scope_id, account_id, mapping_set_version, effective_from)
+         values ($1,$2,'INTERLOC_CLEARING','location',$3,$4,1,'2026-01-01')`,
+        [TENANT_A, uuidv7(), sunyani, id],
+      );
+      return id;
+    });
+    expect(sunyaniClearing).toBeTruthy();
+
+    const doc = paymentEntry({
+      paymentId: uuidv7(), businessDate: '2026-08-21',
+      receivingLocationId: sunyani, obligationLocationId: techiman,
+      customerId: CUSTOMER, amountMinor: 120_000n, instrument: 'CASH',
+    });
+    const result = await postDocument(db, doc, OPTS);
+    expect(result.status).toBe('posted');
+    if (result.status !== 'posted') throw new Error('unreachable');
+
+    const clearing = (await entryLines(result.journalEntryId))
+      .filter((l) => l.code === '1900' || l.code === '1901')
+      .map((l) => [l.code, l.location_id]);
+    expect(clearing.sort()).toEqual([['1900', techiman], ['1901', sunyani]].sort());
+  });
+});
+
 describe('tenant isolation on the posting path — §2.7 category 3', () => {
   it('posting for tenant B writes nothing into tenant A, and cannot see A’s accounts', async () => {
     // B has no calendar and no mappings, so its document cannot post — which

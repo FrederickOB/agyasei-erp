@@ -10,8 +10,15 @@
  * (ADR-0004) — `asScaled` throws on a JSON number, which is what catches a
  * server regression before it reaches a screen.
  */
-import { listPostingExceptionsInput, statementQueryInput, type StatementQueryInput } from '@erp/contracts';
 import {
+  balanceSheetAsAtInput,
+  listPostingExceptionsInput,
+  statementQueryInput,
+  type BalanceSheetAsAtInput,
+  type StatementQueryInput,
+} from '@erp/contracts';
+import {
+  ApiShapeError,
   apiQuery,
   asArray,
   asBoolean,
@@ -73,6 +80,35 @@ export interface BalanceSheet {
   /** gap === P&L result over the same scope: the identity that holds daily. */
   readonly reconciles: boolean;
   readonly resultMinor: bigint;
+}
+
+export type PresentedSection = 'ASSET' | 'LIABILITY' | 'EQUITY';
+
+export interface PresentedLine {
+  readonly key: string;
+  readonly label: string;
+  readonly section: PresentedSection;
+  /** account · statement_line · net_tax · customer_deposits · overdraft · retained_earnings · profit_for_year */
+  readonly kind: string;
+  readonly code: string | null;
+  readonly accountIds: readonly string[];
+  /** In the section's natural direction. */
+  readonly amountMinor: bigint;
+}
+
+export interface BalanceSheetAsAt {
+  readonly accountCount: number;
+  readonly asAt: string;
+  readonly fiscalYear: { readonly code: string; readonly startsOn: string; readonly endsOn: string };
+  readonly indicative: boolean;
+  readonly lines: readonly PresentedLine[];
+  readonly reclassifications: readonly { readonly kind: string; readonly amountMinor: bigint; readonly detail: string }[];
+  readonly assetMinor: bigint;
+  readonly liabilityMinor: bigint;
+  readonly equityMinor: bigint;
+  readonly equityAndLiabilitiesMinor: bigint;
+  readonly balanced: boolean;
+  readonly differenceMinor: bigint;
 }
 
 export interface PostingException {
@@ -171,6 +207,60 @@ export function fetchBalanceSheet(
       gapMinor: asScaled(r['gapMinor'], 'gapMinor'),
       reconciles: asBoolean(r['reconciles'], 'reconciles'),
       resultMinor: asScaled(r['resultMinor'], 'resultMinor'),
+    };
+  }, options);
+}
+
+const SECTIONS: readonly PresentedSection[] = ['ASSET', 'LIABILITY', 'EQUITY'];
+
+export function fetchBalanceSheetAsAt(
+  input: BalanceSheetAsAtInput,
+  options: ApiCallOptions = {},
+): Promise<ApiResult<BalanceSheetAsAt>> {
+  const bad = guard(balanceSheetAsAtInput, 'ledger.balanceSheetAsAt', input);
+  if (bad !== null) return Promise.resolve(bad);
+  return apiQuery('ledger.balanceSheetAsAt', input, (json) => {
+    const r = asRecord(json, 'ledger.balanceSheetAsAt');
+    const fy = asRecord(r['fiscalYear'], 'fiscalYear');
+    return {
+      accountCount: asCount(r['accountCount'], 'accountCount'),
+      asAt: asString(r['asAt'], 'asAt'),
+      fiscalYear: {
+        code: asString(fy['code'], 'fiscalYear.code'),
+        startsOn: asString(fy['startsOn'], 'fiscalYear.startsOn'),
+        endsOn: asString(fy['endsOn'], 'fiscalYear.endsOn'),
+      },
+      indicative: asBoolean(r['indicative'], 'indicative'),
+      lines: asArray(r['lines'], 'lines').map((x, i) => {
+        const l = asRecord(x, `lines[${i}]`);
+        const section = asString(l['section'], `lines[${i}].section`);
+        if (!(SECTIONS as readonly string[]).includes(section)) {
+          throw new ApiShapeError(`lines[${i}].section: unexpected ${section}`);
+        }
+        return {
+          key: asString(l['key'], `lines[${i}].key`),
+          label: asString(l['label'], `lines[${i}].label`),
+          section: section as PresentedSection,
+          kind: asString(l['kind'], `lines[${i}].kind`),
+          code: asOptionalString(l['code'], `lines[${i}].code`),
+          accountIds: asArray(l['accountIds'], `lines[${i}].accountIds`).map((id, j) => asString(id, `accountIds[${j}]`)),
+          amountMinor: asScaled(l['amountMinor'], `lines[${i}].amountMinor`),
+        };
+      }),
+      reclassifications: asArray(r['reclassifications'], 'reclassifications').map((x, i) => {
+        const c = asRecord(x, `reclassifications[${i}]`);
+        return {
+          kind: asString(c['kind'], 'kind'),
+          amountMinor: asScaled(c['amountMinor'], 'amountMinor'),
+          detail: asString(c['detail'], 'detail'),
+        };
+      }),
+      assetMinor: asScaled(r['assetMinor'], 'assetMinor'),
+      liabilityMinor: asScaled(r['liabilityMinor'], 'liabilityMinor'),
+      equityMinor: asScaled(r['equityMinor'], 'equityMinor'),
+      equityAndLiabilitiesMinor: asScaled(r['equityAndLiabilitiesMinor'], 'equityAndLiabilitiesMinor'),
+      balanced: asBoolean(r['balanced'], 'balanced'),
+      differenceMinor: asScaled(r['differenceMinor'], 'differenceMinor'),
     };
   }, options);
 }

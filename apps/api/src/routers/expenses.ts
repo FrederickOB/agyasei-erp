@@ -56,7 +56,7 @@ import {
 import { deterministicUuid } from '@erp/db';
 import { divRound } from '@erp/money';
 import {
-  COST_BASIS_SQL,
+  loadCostBasis,
   periodSoldNet,
   valueAt,
   valueAtStatedCost,
@@ -582,7 +582,7 @@ export const expensesRouter = router({
       return ctx.deps.runner.withTenant(ctx.identity.tenantId, async (tx) => {
         const pack = await loadJurisdiction(tx);
         const sales = await loadSales(tx, ids, input.from, input.to);
-        const basisRows = (await tx.query<CostBasisRow>(COST_BASIS_SQL, [ids, input.from, input.to])).rows;
+        const basisRows = await loadCostBasis(tx, ids, input.from, input.to);
 
         // Products that SOLD at a location with no costed inbound movement there.
         const uncosted = basisRows.filter((r) => BigInt(r.costed_in_qty) === 0n && periodSoldNet(r) > 0n);

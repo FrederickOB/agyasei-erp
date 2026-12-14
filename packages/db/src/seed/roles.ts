@@ -285,6 +285,21 @@ export const ACCOUNTS: TemplateRole = {
     // The books. CLAUDE.md's role sketch puts "GL review" here and nowhere
     // else; the owner role reaches it through the owner expansion.
     { code: 'gl.view' },
+    // How the books record things (0040) — whether goods receipts capture the
+    // supplier's VAT. Moves margin and the VAT position, so Accounts only.
+    { code: 'books.settings.manage' },
+    // Record the accounting documents the ledger pre-fills (0041): payroll and
+    // tax payments, supplier invoices, landed costs, the credit-loss allowance
+    // and the opening position.
+    { code: 'books.record' },
+    // Confirm accounting policy and approve the chart (0041). This is the
+    // QUALIFIED ACCOUNTANT's act (CLAUDE.md §2.8). It sits here because the
+    // template's Accounts role is where that person is most likely to be; a
+    // tenant whose accountant is external gives it to a role of their own.
+    { code: 'books.policy.confirm' },
+    // Manual journals, the inventory write-down and the income-tax charge
+    // (0042): the accountant's own figures, posted as they gave them.
+    { code: 'books.journal.post' },
     // Business expenses for the management P&L (0033). An operational record,
     // not a posting: Accounts pays the rent and the electricity bill.
     { code: 'expense.record' },

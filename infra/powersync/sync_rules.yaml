@@ -107,6 +107,14 @@ bucket_definitions:
       - SELECT id, tenant_id, fy_code, seq, starts_on, ends_on, status, updated_at
           FROM "app"."accounting_period"
          WHERE tenant_id = bucket.tenant_id
+      # The tenant's books switches — today one: whether the receiving form
+      # ASKS for the supplier's input tax. The FORM's setting, read offline;
+      # the server accepts tax lines whatever it says, so a receipt queued
+      # before the switch flipped still lands. Append-only: the latest row by
+      # created_at is the setting. Who changed it and why stay on the server.
+      - SELECT id, tenant_id, capture_purchase_tax, created_at
+          FROM "app"."books_setting"
+         WHERE tenant_id = bucket.tenant_id
 
   # ---- Jurisdiction pack (tax rows the counter needs) ----------------------
   # platform.* rows are platform-wide reference data keyed by jurisdiction,
