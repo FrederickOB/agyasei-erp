@@ -12,8 +12,8 @@ function RadioPill({ className, children, ...props }: React.ComponentProps<typeo
     <RadioGroupPrimitive.Item
       data-slot="radio-pill"
       className={cn(
-        'inline-flex h-11 items-center gap-2 rounded-full border border-input bg-background px-4 text-sm font-medium shadow-xs transition-colors outline-none',
-        'hover:bg-accent focus-visible:ring-ring/50 focus-visible:ring-[3px]',
+        'inline-flex h-11 items-center gap-2 rounded-lg border border-input bg-card px-4 text-sm font-medium tabular-nums shadow-xs transition-[background-color,border-color,color] duration-150 outline-none',
+        'hover:border-foreground/20 focus-visible:ring-ring/50 focus-visible:ring-[3px]',
         'data-[state=checked]:border-primary data-[state=checked]:bg-secondary data-[state=checked]:text-secondary-foreground',
         'aria-invalid:border-destructive',
         className,

@@ -123,27 +123,35 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
   return (
     <div className="mx-auto grid max-w-6xl gap-12 px-4 py-14 sm:px-6 lg:grid-cols-[1fr_1.4fr]">
       <div>
-        <h1 className="text-4xl font-bold tracking-tight">Ask for a demo</h1>
+        <h1 className="text-4xl font-semibold tracking-[-0.025em] sm:text-5xl">Ask for a demo</h1>
         <p className="mt-4 text-lg text-muted-foreground">
           Tell us a little about your business and we will set up a demo that looks like it — then show it to you with the network switched off.
         </p>
         <ul className="mt-8 space-y-4 text-muted-foreground">
           <li className="flex gap-3">
-            <Clock className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" /> We reply within two working days.
+            <Clock className="mt-0.5 size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>We reply within two working days.</span>
           </li>
           <li className="flex gap-3">
-            <MonitorSmartphone className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" /> The demo runs on a tablet or a laptop, in person or on a call.
+            <MonitorSmartphone className="mt-0.5 size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>The demo runs on a tablet or a laptop, in person or on a call.</span>
           </li>
           <li className="flex gap-3">
-            <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" /> We use your details only to reply. See{' '}
-            <Link className="font-medium text-primary underline-offset-4 hover:underline" to="/privacy">privacy</Link>.
+            <CheckCircle2 className="mt-0.5 size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>
+              We use your details only to reply. See{' '}
+              <Link className="text-violet-ink underline underline-offset-4 decoration-violet-ink/30 transition-colors hover:decoration-violet-ink" to="/privacy">
+                privacy
+              </Link>
+              .
+            </span>
           </li>
         </ul>
       </div>
 
-      <div className="rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
+      <div className="surface rounded-2xl p-6 sm:p-8">
         {!endpoint ? (
-          <div role="status" data-testid="form-off" className="rounded-lg bg-muted p-4 text-muted-foreground">
+          <div role="status" data-testid="form-off" className="mb-6 rounded-lg bg-muted px-4 py-3 text-sm text-muted-foreground">
             The demo form is not taking requests on this copy of the site.
           </div>
         ) : null}
@@ -187,7 +195,7 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
           </Field>
 
           <fieldset className="grid gap-3" aria-describedby={errors.outletsBand ? `${id('outletsBand')}-error` : undefined}>
-            <legend className="mb-1 text-sm font-semibold">How many outlets do you run?</legend>
+            <legend className="mb-1 text-sm font-medium">How many outlets do you run?</legend>
             <RadioGroup
               id={id('outletsBand')}
               name="outletsBand"
@@ -210,7 +218,7 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
             ) : null}
           </fieldset>
 
-          <Field id={id('message')} label={<>Anything we should know? <Optional /></>} hint="What you sell, how you sell on credit, what you use today." error={errors.message}>
+          <Field id={id('message')} label={<>Anything we should know? <Optional /></>} hint="What you sell, how you sell on credit, what you use today" error={errors.message}>
             <Textarea {...aria('message', true)} rows={4} maxLength={2000} value={fields.message} onChange={(e) => set('message')(e.target.value)} />
           </Field>
 

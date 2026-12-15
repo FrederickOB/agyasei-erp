@@ -12,7 +12,7 @@
    accent. Mint means "sent", amber means "kept, waiting" — the sync states the
    whole product is about — and they are used for nothing else. */
 :root {
-  --radius: 0.75rem;
+  --radius: 0.625rem;
   --background: #f4f4f8;
   --foreground: #17162b;
   --card: #ffffff;
