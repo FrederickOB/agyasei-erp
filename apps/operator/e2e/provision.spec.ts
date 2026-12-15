@@ -47,6 +47,17 @@ test('provision → copy link → onboard → activate', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Jurisdiction' }).selectOption('GH');
   await page.getByRole('radio', { name: /General/i }).first().check();
   await page.getByLabel('Time zone').fill('Africa/Accra');
+  // Every field sits inside its own card, under its heading. A floated legend
+  // once pushed the owner's and device's two-column rows off the card's edge.
+  for (const [card, field] of [['The owner', 'Full name'], ['The owner', 'Email'], ['Their first device', 'Device name'], ['Their first device', 'Kind']] as const) {
+    const group = page.getByRole('group', { name: card });
+    const box = await group.boundingBox();
+    const input = await group.getByLabel(field).boundingBox();
+    expect(box, card).not.toBeNull();
+    expect(input, field).not.toBeNull();
+    expect(input!.x, `${field} starts inside ${card}`).toBeGreaterThanOrEqual(box!.x);
+    expect(input!.x + input!.width, `${field} ends inside ${card}`).toBeLessThanOrEqual(box!.x + box!.width);
+  }
   await page.getByLabel('Full name').fill('Akua Mensah');
   await page.getByLabel('Email').fill('akua@bolga.example.test');
   await page.getByLabel('Branch name').fill('Bolgatanga main');
