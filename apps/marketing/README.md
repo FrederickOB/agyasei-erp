@@ -11,7 +11,14 @@ React + TypeScript, built with Vite:
 - The form validates with the API's own schema (`@erp/contracts/public`), so the visitor sees the
   same rules the server applies.
 
-No cookies, no analytics, no third-party requests, system fonts.
+No cookies, no analytics, no third-party requests. Fonts (Inter, Bricolage Grotesque) are
+self-hosted from `@fontsource-variable/*`, so they load from this origin under `font-src 'self'`.
+
+**Motion and 3D.** The hero's outlet network is a three.js scene (`src/three/network-scene.ts`)
+in its own chunk, loaded after the page paints. It is skipped for Save-Data and where WebGL is
+missing (a still illustration shows instead), draws one still frame for reduced motion, and pauses
+off screen. Script-driven styling goes through the CSSOM (`src/lib/motion.ts`), never a style
+attribute, so the CSP needs no `'unsafe-inline'`.
 
 **Code splitting.** The home page ships in the entry bundle; every other page is its own chunk
 (`src/lib/chunks.ts`, `React.lazy`). The demo page's chunk carries React Query, the schema and the
