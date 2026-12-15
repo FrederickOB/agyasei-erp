@@ -3,7 +3,14 @@ import type { CSSProperties } from 'react';
 import { DemoLink } from '@/components/demo-link';
 import { FeatureBento } from '@/components/feature-bento';
 import { HeroScene } from '@/components/hero-scene';
+import { StartFormScene, StartOutletsScene, StartTabletScene } from '@/components/iso/scenes';
 import { OfflineDemo } from '@/components/offline-demo';
+import { CompareSection } from '@/components/sections/compare';
+import { EverydaySection } from '@/components/sections/everyday';
+import { FaqSection } from '@/components/sections/faq';
+import { ProblemSection } from '@/components/sections/problem';
+import { RolesSection } from '@/components/sections/roles';
+import { TrustSection } from '@/components/sections/trust';
 import { Button } from '@/components/ui/button';
 import { useRevealAll } from '@/lib/motion';
 import { PRODUCT_NAME } from '@/lib/site';
@@ -29,9 +36,9 @@ const PROOF = [
 ] as const;
 
 const STEPS = [
-  { n: '1', title: 'Tell us about your business', body: 'How many outlets, what you sell, and how you sell on credit. It takes two minutes.' },
-  { n: '2', title: 'See it with your own catalogue', body: 'We walk you through a demo set up like your business, on a tablet, with the network switched off.' },
-  { n: '3', title: 'Start at one outlet', body: 'Your first outlet goes live with a set-up link. Add the rest when you are ready.' },
+  { n: '1', scene: StartFormScene, title: 'Tell us about your business', body: 'How many outlets, what you sell, and how you sell on credit. It takes two minutes.' },
+  { n: '2', scene: StartTabletScene, title: 'See it with your own catalogue', body: 'We walk you through a demo set up like your business, on a tablet, with the network switched off.' },
+  { n: '3', scene: StartOutletsScene, title: 'Start at one outlet', body: 'Your first outlet goes live with a set-up link. Add the rest when you are ready.' },
 ] as const;
 
 /** The sync states, as the CTA tells the story: kept, sent, held for a person. */
@@ -93,8 +100,10 @@ export function HomePage() {
         </ul>
       </section>
 
+      <ProblemSection />
+
       {/* ---------------------------------------------------------- try it */}
-      <section id="try-it" className="scroll-mt-24 py-24 sm:py-32">
+      <section id="try-it" className="scroll-mt-24 border-y bg-card py-24 sm:py-32">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
           <div data-reveal className="mx-auto max-w-2xl text-center">
             <p className="text-sm font-medium text-violet-ink">Try it</p>
@@ -110,7 +119,7 @@ export function HomePage() {
       </section>
 
       {/* -------------------------------------------------------- features */}
-      <section id="features" className="scroll-mt-24 pb-24 sm:pb-32">
+      <section id="features" className="scroll-mt-24 py-24 sm:pb-32 sm:pt-32">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div data-reveal className="max-w-2xl">
             <p className="text-sm font-medium text-violet-ink">What it does</p>
@@ -123,6 +132,12 @@ export function HomePage() {
         </div>
       </section>
 
+      <EverydaySection />
+
+      <RolesSection />
+
+      <CompareSection />
+
       {/* ----------------------------------------------------------- proof */}
       <section className="border-y bg-card py-16 sm:py-20">
         <ul className="mx-auto grid max-w-6xl grid-cols-2 gap-x-6 gap-y-10 px-4 sm:px-6 lg:grid-cols-4">
@@ -133,10 +148,18 @@ export function HomePage() {
             </li>
           ))}
         </ul>
+        <p data-reveal className="mx-auto mt-12 flex max-w-6xl items-center gap-2 px-4 text-sm text-muted-foreground sm:px-6">
+          <span className="size-1.5 shrink-0 rounded-full bg-violet" aria-hidden="true" />
+          Going live first with a building-materials distributor in the Bono Region of Ghana, January 2027
+        </p>
       </section>
 
+      <div className="pt-24 sm:pt-32">
+        <TrustSection />
+      </div>
+
       {/* ------------------------------------------------------------ steps */}
-      <section id="start" className="scroll-mt-24 py-24 sm:py-32">
+      <section id="start" className="scroll-mt-24 border-y bg-card py-24 sm:py-32">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div data-reveal className="max-w-2xl">
             <p className="text-sm font-medium text-violet-ink">How it starts</p>
@@ -148,12 +171,16 @@ export function HomePage() {
             </div>
             <ol className="relative grid gap-10 md:grid-cols-3 md:gap-8">
               {STEPS.map((s, i) => (
-                <li key={s.n} data-reveal style={d(i)}>
-                  <span className="grid size-10 place-items-center rounded-[10px] border bg-card font-display text-base font-semibold tabular-nums text-violet-ink ring-8 ring-background">
+                <li key={s.n} data-reveal style={d(i)} className="flex flex-col">
+                  <span className="pop-in grid size-10 place-items-center rounded-[10px] border bg-card font-display text-base font-semibold tabular-nums text-violet-ink ring-8 ring-card">
                     {s.n}
                   </span>
                   <h3 className="mt-6 text-xl font-medium">{s.title}</h3>
-                  <p className="mt-2 leading-relaxed text-muted-foreground">{s.body}</p>
+                  <p className="mb-6 mt-2 leading-relaxed text-muted-foreground">{s.body}</p>
+                  {/* mt-auto lines the three pictures up whatever the length of the text above */}
+                  <div className="mt-auto grid h-48 place-items-center rounded-xl border bg-background px-4">
+                    <s.scene className="h-40 w-full" />
+                  </div>
                 </li>
               ))}
             </ol>
@@ -161,13 +188,15 @@ export function HomePage() {
         </div>
       </section>
 
+      <FaqSection />
+
       {/* -------------------------------------------------------------- CTA */}
       <section className="px-4 pb-24 sm:px-6">
         <div data-reveal className="mx-auto max-w-6xl rounded-[20px] bg-foreground px-6 py-14 text-white sm:px-14 sm:py-16">
           <div className="grid items-center gap-10 lg:grid-cols-[1.3fr_1fr]">
             <div>
               <h2 className="text-4xl font-semibold leading-[1.08] tracking-[-0.025em] text-balance sm:text-5xl">See it working with the network off</h2>
-              <p className="mt-5 max-w-lg text-lg text-white/70">We will show you a sale, a credit payment and a stock transfer, then switch the network back on.</p>
+              <p className="mt-5 max-w-lg text-lg text-white/70">We will show you a sale, a credit payment and a stock transfer with the network off, then switch it back on. Pricing depends on how many outlets you run, and we quote it after the demo.</p>
               <Button asChild size="lg" className="mt-8 bg-white text-foreground hover:bg-white/90">
                 <DemoLink>
                   Ask for a demo <ArrowRight />
@@ -176,8 +205,8 @@ export function HomePage() {
             </div>
 
             <ul aria-label="What you will see" className="grid gap-2">
-              {STATES.map(({ icon: Icon, tone, title, sub }) => (
-                <li key={title} className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3">
+              {STATES.map(({ icon: Icon, tone, title, sub }, i) => (
+                <li key={title} style={{ '--t': i + 2 } as CSSProperties} className="then-in flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3">
                   <Icon className={`size-[18px] shrink-0 ${tone}`} aria-hidden="true" />
                   <span className="text-sm font-medium">{title}</span>
                   <span className="ml-auto text-right text-sm text-white/60">{sub}</span>

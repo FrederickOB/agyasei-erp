@@ -233,3 +233,30 @@ describe('routes', () => {
     quiet.mockRestore();
   });
 });
+
+describe('the home page sells with what is built', () => {
+  it('shows each role in turn, by click and by arrow key, one panel at a time', async () => {
+    wrap(<AppRoutes />, '/');
+    const owner = await screen.findByRole('tab', { name: 'Owner' });
+    expect(owner.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+    expect(screen.getByRole('tabpanel').textContent).toMatch(/every outlet on one screen/i);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Counter staff' }));
+    expect(screen.getByRole('tab', { name: 'Counter staff' }).getAttribute('aria-selected')).toBe('true');
+    expect(owner.getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tabpanel').textContent).toMatch(/mobile money/i);
+
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Accounts' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' });
+    expect(owner.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('answers the cost question without a figure, and the FAQ is reachable from the nav', async () => {
+    wrap(<AppRoutes />, '/');
+    expect(await screen.findByText(/we give you a price after the demo/i)).toBeTruthy();
+    expect(document.getElementById('faq')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Questions' })[0]?.getAttribute('href')).toBe('/#faq');
+  });
+});
