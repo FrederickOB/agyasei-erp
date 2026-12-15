@@ -43,7 +43,7 @@ Keep every password, key and connection string in a password manager. None goes 
 repository, a chat, or a shell history (where a command needs one, it is read with `read -rs`).
 
 The hostnames below: the API is `agyasei-api.fly.dev` (the Fly app's name, fixed in
-`infra/fly/poc-api.toml`); the PWA is `erp-poc-web.onrender.com`. If Render gave the PWA a
+`infra/fly/poc-api.toml`); the PWA is `erp-poc-web-tbqk.onrender.com`. If Render gave the PWA a
 different hostname, use that everywhere instead.
 
 ## 1. Supabase — the database
@@ -166,7 +166,7 @@ config is `infra/fly/poc-api.toml`.
    | `DATABASE_URL`, `MIGRATE_DATABASE_URL`, `JOBS_DATABASE_URL` | step 1.5                                                   |
    | `DATABASE_CA_CERT`                                          | **not in this file**: set it from the certificate (below)  |
    | `POWERSYNC_URL`                                             | step 4                                                     |
-   | `CORS_ORIGINS`                                              | the PWA's origin, e.g. `https://erp-poc-web.onrender.com`  |
+   | `CORS_ORIGINS`                                              | the PWA's origin, e.g. `https://erp-poc-web-tbqk.onrender.com`  |
    | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                     |
    | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                     |
    | `IDP_PROVIDER=zitadel`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` _(optional)_ | step 2: a service user with ORG_USER_MANAGER on the org; self-registration **off** |
@@ -343,7 +343,7 @@ template, three demo outlets (Main Store, Depot, Roadside Shop), demo prices, th
 chart of accounts, and **you** as its first administrator. It prints a **first-device enrolment
 code**, valid for **15 minutes**.
 
-Within those 15 minutes: open `https://erp-poc-web.onrender.com` on the laptop or tablet, type the
+Within those 15 minutes: open `https://erp-poc-web-tbqk.onrender.com` on the laptop or tablet, type the
 code under **Enrolment code**, then sign in with your Zitadel account.
 
 - **Missed the 15 minutes?** Run `pnpm poc:setup` again. Until a device has enrolled, the same
