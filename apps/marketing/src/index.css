@@ -1,32 +1,46 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* Self-hosted variable fonts: bundled into the site's own assets, so the CSP's
+   font-src 'self' holds and no visitor request leaves this origin. */
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/bricolage-grotesque/wght.css";
 
 @custom-variant dark (&:is(.dark *));
 
-/* shadcn/ui tokens (new-york, slate) with an indigo primary — the light SaaS
-   look the back office uses. System fonts only: nothing to download. */
+/* shadcn/ui tokens on the product's light palette: a near-neutral canvas with
+   a faint cool tint (the office app's canvas), three text roles, one violet
+   accent. Mint means "sent", amber means "kept, waiting" — the sync states the
+   whole product is about — and they are used for nothing else. */
 :root {
   --radius: 0.75rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.208 0.042 265.755);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.208 0.042 265.755);
-  --primary: oklch(0.511 0.262 276.966);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.962 0.018 272.314);
-  --secondary-foreground: oklch(0.398 0.195 277.366);
-  --muted: oklch(0.984 0.003 247.858);
-  --muted-foreground: oklch(0.446 0.043 257.281);
-  --accent: oklch(0.962 0.018 272.314);
-  --accent-foreground: oklch(0.398 0.195 277.366);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.929 0.013 255.508);
-  --input: oklch(0.869 0.022 252.894);
-  --ring: oklch(0.785 0.115 274.713);
+  --background: #f4f4f8;
+  --foreground: #17162b;
+  --card: #ffffff;
+  --card-foreground: #17162b;
+  --primary: #6b5ce7;
+  --primary-foreground: #ffffff;
+  --secondary: #eeedf6;
+  --secondary-foreground: #3f3794;
+  --muted: #eeedf4;
+  --muted-foreground: #5b5a70;
+  --accent: #eeedf6;
+  --accent-foreground: #3f3794;
+  --destructive: #dc2626;
+  --border: #e3e2ec;
+  --input: #d6d5e2;
+  --ring: #a99ff2;
+
+  --violet: #6b5ce7;
+  --violet-ink: #4f41c8;
+  --mint: #16935f;
+  --amber: #d97f06;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @theme inline {
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Inter Variable", system-ui, sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -47,12 +61,14 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --animate-queue: queue 4.8s ease-in-out infinite;
+  --color-violet: var(--violet);
+  --color-violet-ink: var(--violet-ink);
+  --color-mint: var(--mint);
+  --color-amber: var(--amber);
+
+  --ease-out-soft: var(--ease);
   --animate-wire: wire 1.2s linear infinite;
-  @keyframes queue {
-    0%, 40% { background-color: var(--secondary); }
-    55%, 100% { background-color: oklch(0.925 0.084 155.995); }
-  }
+
   @keyframes wire {
     to { background-position: 28px 0; }
   }
@@ -60,12 +76,97 @@
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  body { @apply bg-background text-foreground antialiased; }
+  html { scroll-behavior: smooth; }
+  body { @apply bg-background text-foreground antialiased; font-feature-settings: "cv11", "ss01"; }
+  h1, h2, h3 { font-family: var(--font-display); }
   /* A field focused after a failed submit lands below the sticky header. */
   input, select, textarea, button { scroll-margin-top: 6rem; }
+  ::selection { background: #dcd8fb; color: var(--foreground); }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
 }
 
-/* The "wire" between a counter tablet and head office: a moving dashed line. */
+/* The "wire" between a counter tablet and head office: a dashed line that
+   moves only while sales are actually travelling along it. */
 @utility wire-dash {
   background-image: repeating-linear-gradient(90deg, var(--primary) 0 8px, transparent 8px 14px);
+}
+
+/* One quiet raised surface for every card: white, a hairline, a small neutral shadow. */
+@utility surface {
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgb(23 22 43 / 0.04), 0 8px 24px -12px rgb(23 22 43 / 0.08);
+}
+
+/* --- Motion ----------------------------------------------------------------
+   One curve (--ease), transform and opacity only, everything one-shot except
+   things that are actually live (the 3D network, the demo's wire and spinners).
+   It all sits inside prefers-reduced-motion: no-preference, so a visitor who
+   asks for less motion sees every word at once and nothing moves on its own. */
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The hero's one entrance: headline, then the line under it, then the actions. */
+  .rise {
+    animation: rise 0.5s var(--ease) both;
+    animation-delay: calc(var(--d, 0) * 60ms + 80ms);
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translate3d(0, 10px, 0); }
+  }
+
+  /* Scroll reveal: useRevealAll() sets data-shown when the element enters view. */
+  [data-reveal] {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+    transition:
+      opacity 0.45s var(--ease),
+      transform 0.45s var(--ease);
+    transition-delay: calc(var(--d, 0) * 50ms);
+  }
+  [data-reveal][data-shown] {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* The steps' connecting line draws itself as the section scrolls by. */
+  @supports (animation-timeline: view()) {
+    .draw-on-scroll {
+      transform-origin: left center;
+      animation: draw linear both;
+      animation-timeline: view();
+      animation-range: entry 10% cover 45%;
+    }
+    @keyframes draw {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+  }
+
+  /* The demo: a sale lands on the tablet, then lifts off towards head office. */
+  .sale-in { animation: sale-in 0.3s var(--ease) both; }
+  @keyframes sale-in {
+    from { opacity: 0; transform: translate3d(0, -6px, 0); }
+  }
+  .sync-out { animation: sync-out 0.6s var(--ease) both; animation-delay: calc(var(--i, 0) * 60ms); }
+  @keyframes sync-out {
+    0% { transform: none; }
+    40% { transform: translate3d(8px, 0, 0); }
+    100% { transform: none; }
+  }
+  /* Head office's total ticks up when sales arrive. */
+  .tick-up { animation: tick-up 0.4s var(--ease) both; }
+  @keyframes tick-up {
+    from { opacity: 0; transform: translate3d(0, 40%, 0); }
+  }
+  .bar-grow { transform-origin: bottom; animation: bar-grow 0.5s var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
+  @keyframes bar-grow {
+    from { transform: scaleY(0); }
+  }
+  /* The feature card's receipt prints once, when the card scrolls into view. */
+  [data-shown] .receipt-print { animation: receipt 0.9s var(--ease) 0.25s both; }
+  @keyframes receipt {
+    from { transform: translate3d(0, -100%, 0); }
+  }
 }

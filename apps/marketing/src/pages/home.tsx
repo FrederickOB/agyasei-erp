@@ -1,43 +1,31 @@
-import { ArrowRight, BookOpenCheck, Boxes, CloudOff, CreditCard, ShieldCheck, Smartphone, Store, Users } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, Boxes, Check, Clock3, CloudOff, CreditCard, Printer, RefreshCw, Truck, UserRound } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { DemoLink } from '@/components/demo-link';
-import { SyncVisual } from '@/components/sync-visual';
-import { Badge } from '@/components/ui/badge';
+import { FeatureBento } from '@/components/feature-bento';
+import { HeroScene } from '@/components/hero-scene';
+import { OfflineDemo } from '@/components/offline-demo';
 import { Button } from '@/components/ui/button';
-import { Card, CardDescription, CardTitle } from '@/components/ui/card';
+import { useRevealAll } from '@/lib/motion';
 import { PRODUCT_NAME } from '@/lib/site';
 import { useTitle } from '@/lib/use-title';
 
-const FEATURES = [
-  {
-    icon: CloudOff,
-    title: 'Sells with the network down',
-    body: 'Every outlet keeps trading for hours or days without a connection. Each sale, stock move and credit payment is kept on the tablet and sent the moment the network returns — never lost, never counted twice.',
-  },
-  {
-    icon: Store,
-    title: 'A counter built for speed',
-    body: 'Retail and wholesale prices, cash and credit sales, printed receipts. Designed for a low-cost Android tablet, with large targets for a busy counter.',
-  },
-  {
-    icon: Boxes,
-    title: 'Stock you can trust',
-    body: 'Stock by outlet and product, transfers between outlets, adjustments with a reason, and a warning before you run out. Goods sold by weight or length are counted exactly.',
-  },
-  {
-    icon: CreditCard,
-    title: 'Customer credit, under control',
-    body: 'Credit limits, payment terms and ageing for every customer, across every outlet. When two outlets change the same limit offline, a person decides — nothing is silently overwritten.',
-  },
-  {
-    icon: BookOpenCheck,
-    title: 'Books that balance',
-    body: 'Double-entry accounts kept as you trade, profit and loss by outlet and for the whole business, and bank and mobile-money reconciliation.',
-  },
-  {
-    icon: Users,
-    title: 'The right access for each person',
-    body: 'Roles you define, scoped to the outlets each person works in. Staff sell; managers adjust; head office sees everything.',
-  },
+/** What happens at a counter in a day, in the order a day runs. */
+const DAY = [
+  { icon: Check, text: 'Cash sale recorded' },
+  { icon: CreditCard, text: 'Credit payment taken' },
+  { icon: Truck, text: 'Stock transfer received' },
+  { icon: Printer, text: 'Receipt printed' },
+  { icon: CloudOff, text: 'Kept on the tablet' },
+  { icon: RefreshCw, text: 'Synced to head office' },
+  { icon: Boxes, text: 'Low-stock warning' },
+  { icon: BookOpenCheck, text: 'Books balanced' },
+] as const;
+
+const PROOF = [
+  { big: 'Days', small: 'an outlet can keep trading with no network at all' },
+  { big: 'Once', small: 'every sale is counted, never lost and never twice' },
+  { big: 'Zero', small: 'silent overwrites: a person settles every conflict' },
+  { big: 'One', small: 'view of stock and sales across every outlet' },
 ] as const;
 
 const STEPS = [
@@ -46,99 +34,159 @@ const STEPS = [
   { n: '3', title: 'Start at one outlet', body: 'Your first outlet goes live with a set-up link. Add the rest when you are ready.' },
 ] as const;
 
+/** The sync states, as the CTA tells the story: kept, sent, held for a person. */
+const STATES = [
+  { icon: Clock3, tone: 'text-amber', title: 'No network', sub: '3 sales kept on the tablet' },
+  { icon: Check, tone: 'text-mint', title: 'Back online', sub: 'Every sale sent, once' },
+  { icon: UserRound, tone: 'text-amber', title: 'Credit limit held', sub: 'Waiting for a manager' },
+] as const;
+
+const d = (n: number) => ({ '--d': n }) as CSSProperties;
+
 export function HomePage() {
   useTitle();
+  const page = useRevealAll<HTMLDivElement>();
+
   return (
-    <>
-      <section className="relative overflow-hidden">
-        <div aria-hidden="true" className="absolute inset-x-0 top-0 -z-10 h-[36rem] bg-gradient-to-b from-indigo-50/80 to-transparent" />
-        <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 pb-20 pt-14 sm:px-6 md:pt-20 lg:grid-cols-[1.1fr_1fr]">
-          <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-3 motion-safe:duration-700">
-            <Badge className="mb-5">
-              <CloudOff className="size-3.5" aria-hidden="true" /> Offline-first by design
-            </Badge>
-            <h1 className="text-4xl font-bold leading-[1.1] tracking-tight text-balance sm:text-5xl">
-              Run every outlet as one business — even when the network is down.
+    <div ref={page}>
+      {/* ------------------------------------------------------------- hero */}
+      <section className="relative -mt-[68px] overflow-hidden pt-[68px]">
+        <div className="mx-auto grid max-w-7xl items-center gap-8 px-4 pb-12 pt-12 sm:px-6 lg:min-h-[calc(100svh-68px)] lg:grid-cols-[1fr_1.15fr] lg:gap-0 lg:py-12">
+          <div className="relative z-10 max-w-xl">
+            <h1 style={d(0)} className="rise text-[2.5rem] font-semibold leading-[1.04] tracking-[-0.03em] text-balance sm:text-6xl lg:text-[4.25rem]">
+              Run every outlet as one business, <span className="text-muted-foreground">even when the network is down</span>
             </h1>
-            <p className="mt-5 max-w-xl text-lg text-muted-foreground text-pretty">
-              {PRODUCT_NAME} is point of sale, stock, customer credit and accounts for distributors with many outlets, built for
-              places where the connection comes and goes.
+
+            <p style={d(1)} className="rise mt-6 max-w-[36rem] text-lg leading-relaxed text-muted-foreground text-pretty sm:text-xl sm:leading-[1.5]">
+              {PRODUCT_NAME} is point of sale, stock, customer credit and accounts for distributors with many outlets. It runs on low-cost Android
+              tablets, in places where the connection comes and goes.
             </p>
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+
+            <div style={d(2)} className="rise mt-8 flex flex-col gap-3 sm:flex-row">
               <Button asChild size="lg">
                 <DemoLink>
                   Ask for a demo <ArrowRight />
                 </DemoLink>
               </Button>
               <Button asChild size="lg" variant="outline">
-                <a href="#features">See what it does</a>
+                <a href="#try-it">
+                  <CloudOff className="text-amber" /> Try it with the network off
+                </a>
               </Button>
             </div>
-            <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
-              <li className="flex items-center gap-2">
-                <Smartphone className="size-4 text-primary" aria-hidden="true" /> Runs on low-cost Android tablets
-              </li>
-              <li className="flex items-center gap-2">
-                <ShieldCheck className="size-4 text-primary" aria-hidden="true" /> Your data is yours alone
-              </li>
-            </ul>
           </div>
-          <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95 motion-safe:duration-700">
-            <SyncVisual />
+
+          <div className="relative -mx-4 h-[22rem] sm:mx-0 sm:h-[30rem] lg:-mr-24 lg:h-[40rem]">
+            <HeroScene />
           </div>
         </div>
       </section>
 
-      <section id="features" className="scroll-mt-20 border-t bg-muted/60">
-        <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
-          <div className="max-w-2xl">
-            <h2 className="text-3xl font-bold tracking-tight">Everything a distributor runs on, in one place</h2>
-            <p className="mt-3 text-lg text-muted-foreground">From the counter to the books, every outlet works from the same records.</p>
-          </div>
-          <ul className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map(({ icon: Icon, title, body }) => (
-              <li key={title}>
-                <Card className="h-full transition-all hover:-translate-y-0.5 hover:shadow-md">
-                  <span className="grid size-10 place-items-center rounded-lg bg-secondary text-secondary-foreground">
-                    <Icon className="size-5" aria-hidden="true" />
-                  </span>
-                  <CardTitle>{title}</CardTitle>
-                  <CardDescription>{body}</CardDescription>
-                </Card>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
-        <h2 className="text-3xl font-bold tracking-tight">How it starts</h2>
-        <ol className="mt-10 grid gap-8 md:grid-cols-3">
-          {STEPS.map((s) => (
-            <li key={s.n} className="flex gap-4">
-              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary font-bold text-primary-foreground">{s.n}</span>
-              <div>
-                <h3 className="font-semibold">{s.title}</h3>
-                <p className="mt-1 text-muted-foreground">{s.body}</p>
-              </div>
+      {/* ---------------------------------------------------- a counter's day */}
+      <section aria-label="Things that happen at the counter" className="border-y bg-card">
+        <ul className="mx-auto grid max-w-6xl grid-cols-2 gap-x-6 gap-y-3 px-4 py-6 text-sm text-muted-foreground sm:px-6 md:grid-cols-4">
+          {DAY.map(({ icon: Icon, text }) => (
+            <li key={text} className="flex items-center gap-2">
+              <Icon className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" /> {text}
             </li>
           ))}
-        </ol>
+        </ul>
       </section>
 
-      <section className="px-4 pb-20 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-col items-start gap-6 rounded-2xl bg-gradient-to-br from-indigo-600 to-indigo-800 px-8 py-12 text-white shadow-lg md:flex-row md:items-center md:justify-between">
-          <div>
-            <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">See it working with the network off.</h2>
-            <p className="mt-2 text-indigo-100">We will show you a sale, a credit payment and a stock transfer — then switch the network back on.</p>
+      {/* ---------------------------------------------------------- try it */}
+      <section id="try-it" className="scroll-mt-24 py-24 sm:py-32">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div data-reveal className="mx-auto max-w-2xl text-center">
+            <p className="text-sm font-medium text-violet-ink">Try it</p>
+            <h2 className="mt-3 text-4xl font-semibold tracking-[-0.025em] text-balance sm:text-5xl">Switch the network off and keep selling</h2>
+            <p className="mt-4 text-lg text-muted-foreground text-pretty">
+              Tap a product to make a sale. Then turn the network back on, and watch head office catch up: every sale, once.
+            </p>
           </div>
-          <Button asChild size="lg" variant="secondary" className="bg-white text-indigo-700 hover:bg-indigo-50">
-            <DemoLink>
-              Ask for a demo <ArrowRight />
-            </DemoLink>
-          </Button>
+          <div data-reveal style={d(2)} className="mt-12">
+            <OfflineDemo />
+          </div>
         </div>
       </section>
-    </>
+
+      {/* -------------------------------------------------------- features */}
+      <section id="features" className="scroll-mt-24 pb-24 sm:pb-32">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div data-reveal className="max-w-2xl">
+            <p className="text-sm font-medium text-violet-ink">What it does</p>
+            <h2 className="mt-3 text-4xl font-semibold tracking-[-0.025em] text-balance sm:text-5xl">Everything a distributor runs on, in one place</h2>
+            <p className="mt-4 text-lg text-muted-foreground">From the counter to the books, every outlet works from the same records.</p>
+          </div>
+          <div className="mt-12">
+            <FeatureBento />
+          </div>
+        </div>
+      </section>
+
+      {/* ----------------------------------------------------------- proof */}
+      <section className="border-y bg-card py-16 sm:py-20">
+        <ul className="mx-auto grid max-w-6xl grid-cols-2 gap-x-6 gap-y-10 px-4 sm:px-6 lg:grid-cols-4">
+          {PROOF.map((p, i) => (
+            <li key={p.big} data-reveal style={d(i)} className="border-l pl-5">
+              <p className="font-display text-4xl font-semibold tracking-[-0.025em] sm:text-5xl">{p.big}</p>
+              <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">{p.small}</p>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {/* ------------------------------------------------------------ steps */}
+      <section id="start" className="scroll-mt-24 py-24 sm:py-32">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div data-reveal className="max-w-2xl">
+            <p className="text-sm font-medium text-violet-ink">How it starts</p>
+            <h2 className="mt-3 text-4xl font-semibold tracking-[-0.025em] text-balance sm:text-5xl">Live at one outlet first, without a big-bang switchover</h2>
+          </div>
+          <div className="relative mt-12">
+            <div aria-hidden="true" className="absolute left-0 right-0 top-5 hidden h-px bg-border md:block">
+              <div className="draw-on-scroll h-full w-full bg-violet" />
+            </div>
+            <ol className="relative grid gap-10 md:grid-cols-3 md:gap-8">
+              {STEPS.map((s, i) => (
+                <li key={s.n} data-reveal style={d(i)}>
+                  <span className="grid size-10 place-items-center rounded-[10px] border bg-card font-display text-base font-semibold tabular-nums text-violet-ink ring-8 ring-background">
+                    {s.n}
+                  </span>
+                  <h3 className="mt-6 text-xl font-medium">{s.title}</h3>
+                  <p className="mt-2 leading-relaxed text-muted-foreground">{s.body}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      {/* -------------------------------------------------------------- CTA */}
+      <section className="px-4 pb-24 sm:px-6">
+        <div data-reveal className="mx-auto max-w-6xl rounded-[20px] bg-foreground px-6 py-14 text-white sm:px-14 sm:py-16">
+          <div className="grid items-center gap-10 lg:grid-cols-[1.3fr_1fr]">
+            <div>
+              <h2 className="text-4xl font-semibold leading-[1.08] tracking-[-0.025em] text-balance sm:text-5xl">See it working with the network off</h2>
+              <p className="mt-5 max-w-lg text-lg text-white/70">We will show you a sale, a credit payment and a stock transfer, then switch the network back on.</p>
+              <Button asChild size="lg" className="mt-8 bg-white text-foreground hover:bg-white/90">
+                <DemoLink>
+                  Ask for a demo <ArrowRight />
+                </DemoLink>
+              </Button>
+            </div>
+
+            <ul aria-label="What you will see" className="grid gap-2">
+              {STATES.map(({ icon: Icon, tone, title, sub }) => (
+                <li key={title} className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3">
+                  <Icon className={`size-[18px] shrink-0 ${tone}`} aria-hidden="true" />
+                  <span className="text-sm font-medium">{title}</span>
+                  <span className="ml-auto text-right text-sm text-white/60">{sub}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }
