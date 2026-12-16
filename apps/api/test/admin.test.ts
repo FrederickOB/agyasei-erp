@@ -128,6 +128,25 @@ describe('assignment and the escalation rule', () => {
     ).resolves.toBeTruthy();
   });
 
+  it('refuses the same role at the same place from the same instant as a CONFLICT, not a database error', async () => {
+    const target = await newUser();
+    const grant = { userId: target.userId, roleId: narrowRole, scopeLocationId: outletA, effectiveFrom: '2026-12-16T09:00:00.000Z' };
+    await h.callerFor(userAdmin).admin.users.assignRole({ idempotencyKey: key(), ...grant });
+    await expect(h.callerFor(userAdmin).admin.users.assignRole({ idempotencyKey: key(), ...grant })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'they already have that role there from that time',
+    });
+    // Positive control: another start, or the default start, is a new grant.
+    await expect(
+      h.callerFor(userAdmin).admin.users.assignRole({ idempotencyKey: key(), ...grant, effectiveFrom: '2026-12-16T10:00:00.000Z' }),
+    ).resolves.toBeTruthy();
+    const { effectiveFrom: _ignored, ...now } = grant;
+    await expect(h.callerFor(userAdmin).admin.users.assignRole({ idempotencyKey: key(), ...now })).resolves.toBeTruthy();
+    // Three grants stand: the refused one wrote nothing.
+    const listed = (await h.callerFor(owner).admin.users.list()).find((u) => u.id === target.userId)!;
+    expect(listed.assignments.filter((x) => x.roleId === narrowRole)).toHaveLength(3);
+  });
+
   it('refuses assignment at a node outside the assigner\'s scope', async () => {
     const target = await newUser();
     await expect(
