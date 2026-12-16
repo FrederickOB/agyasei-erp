@@ -888,6 +888,21 @@ export const adminRouter = router({
           const { perms, isOwner } = await rolePermissions(tx, input.roleId);
           // §2.4 rule 3 — the whole role, everywhere under the node.
           assertCovers(state, perms, scope);
+          // A person holds a role at a place from a given instant once: the
+          // partial unique index is the guarantee, and checking here turns its
+          // 23505 into a refusal a person can act on. Only a stated start can
+          // clash — the default start is this transaction's own instant.
+          if (input.effectiveFrom !== undefined) {
+            const clash = await tx.query(
+              `select 1 from app.user_role_assignment
+                where tenant_id = $1 and user_id = $2 and role_id = $3 and scope_location_id = $4
+                  and effective_from = $5::timestamptz and deleted_at is null`,
+              [ctx.identity.tenantId, input.userId, input.roleId, input.scopeLocationId, input.effectiveFrom],
+            );
+            if (clash.rows.length > 0) {
+              throw new TRPCError({ code: 'CONFLICT', message: 'they already have that role there from that time' });
+            }
+          }
           const assignmentId = deterministicUuid(input.idempotencyKey, 'assignment');
           return {
             response: { assignmentId },

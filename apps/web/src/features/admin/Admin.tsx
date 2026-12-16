@@ -40,6 +40,7 @@ import {
   fetchAdminUsers,
   fetchLocationTypes,
   issueEnrolmentCode,
+  reissueSetupLink,
   revokeDevice,
   setDeviceScope,
   setDeviceStatus,
@@ -48,7 +49,10 @@ import {
   updateRole,
   type AdminLocation,
   type AdminLocationType,
+  type AdminUser,
   type IssuedCode,
+  type PersonSetUp,
+  type StaffSetupLink,
 } from '../../data/api/admin';
 import { useApiQuery } from '../../data/api/use-api-query';
 import { Icon } from '../../ui/Icon';
@@ -63,7 +67,7 @@ interface Props {
 function useAct(): {
   busy: boolean;
   error: string | null;
-  run: (act: () => Promise<ApiResult<unknown>>, after?: () => void) => void;
+  run: <T>(act: () => Promise<ApiResult<T>>, after?: (data: T) => void) => void;
 } {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +79,7 @@ function useAct(): {
       setError(null);
       void act()
         .then((r) => {
-          if (r.ok) after?.();
+          if (r.ok) after?.(r.data);
           else setError(r.failure.detail ?? r.failure.message);
         })
         .finally(() => setBusy(false));
@@ -142,8 +146,12 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
   const [scope, setScope] = useState<string | null>(null);
   const [from, setFrom] = useState('');
   const [until, setUntil] = useState('');
+  const [handOver, setHandOver] = useState<{ readonly name: string; readonly link: StaffSetupLink } | null>(null);
 
   const refresh = (): void => users.refresh();
+  const offerLink = (name: string, setUp: PersonSetUp): void => {
+    setHandOver(setUp.setupLink === null ? null : { name, link: setUp.setupLink });
+  };
   const roleList = roles.state.status === 'ready' ? roles.state.data : [];
   const locs = locations.state.status === 'ready' ? locations.state.data : [];
 
@@ -158,6 +166,8 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
         className="admin-card admin-form"
         onSubmit={(e) => {
           e.preventDefault();
+          const name = displayName.trim();
+          setHandOver(null);
           act.run(
             () =>
               createUser(
@@ -171,12 +181,13 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
                 },
                 o,
               ),
-            () => {
+            (setUp) => {
               setUsername('');
               setDisplayName('');
               setEmail('');
               setPhone('');
               setSubject('');
+              offerLink(name, setUp);
               refresh();
             },
           );
@@ -220,6 +231,7 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
         </button>
       </form>
       <Refusal error={act.error} />
+      {handOver !== null ? <SetupLinkHandOver name={handOver.name} link={handOver.link} onDone={() => setHandOver(null)} /> : null}
 
       {users.state.status === 'failed' ? <Refusal error={users.state.failure.message} /> : null}
       {users.state.status === 'ready' ? (
@@ -256,6 +268,22 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
                 <button type="button" className="secondary-action pressable" onClick={() => setAssignFor(assignFor === u.id ? null : u.id)}>
                   Give a role
                 </button>
+                {mayHaveSetupLink(u) ? (
+                  <button
+                    type="button"
+                    className="secondary-action pressable"
+                    disabled={act.busy}
+                    onClick={() => {
+                      setHandOver(null);
+                      act.run(
+                        () => reissueSetupLink({ userId: u.id }, o),
+                        (setUp) => offerLink(u.displayName, setUp),
+                      );
+                    }}
+                  >
+                    New set-up link
+                  </button>
+                ) : null}
                 {u.status === 'ACTIVE' ? (
                   <>
                     <button
@@ -322,6 +350,10 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
                         ),
                       () => {
                         setAssignFor(null);
+                        setRoleId('');
+                        setScope(null);
+                        setFrom('');
+                        setUntil('');
                         refresh();
                       },
                     );
@@ -357,6 +389,61 @@ export function PeopleAdmin({ apiOptions }: Props): ReactNode {
         </ul>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Whether a person can be handed a set-up link: active, with a sign-in at the
+ * identity provider, no email of their own (an email identity gets its set-up
+ * code in the mailbox, D4) and no open session. The server decides — it also
+ * refuses anyone who has ever signed in — this only keeps the button off rows
+ * where it could never work.
+ */
+export function mayHaveSetupLink(u: AdminUser): boolean {
+  return u.status === 'ACTIVE' && u.linkedToIdentityProvider && u.email === null && u.openSessions === 0;
+}
+
+function SetupLinkHandOver({
+  name,
+  link,
+  onDone,
+}: {
+  readonly name: string;
+  readonly link: StaffSetupLink;
+  readonly onDone: () => void;
+}): ReactNode {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="admin-card enrol-issued" role="status" aria-label={`Set-up link for ${name}`}>
+      <h2>Set-up link for {name}</h2>
+      <QrCode value={link.url} label={`Set-up link QR code for ${name}`} />
+      <label className="admin-field">
+        <span>Link</span>
+        <input readOnly value={link.url} onFocus={(e) => e.currentTarget.select()} />
+      </label>
+      <p>
+        Give this to {name}: they open it, choose a password and add an authenticator app. It works once, until{' '}
+        {new Date(link.expiresAt).toLocaleString()}. It is not stored anywhere — if it is lost, make a new one from their
+        entry below.
+      </p>
+      <div className="admin-actions">
+        <button
+          type="button"
+          className="primary-action pressable"
+          onClick={() => {
+            void navigator.clipboard
+              ?.writeText(link.url)
+              .then(() => setCopied(true))
+              .catch(() => undefined);
+          }}
+        >
+          {copied ? 'Copied' : 'Copy link'}
+        </button>
+        <button type="button" className="secondary-action pressable" onClick={onDone}>
+          Done
+        </button>
+      </div>
+    </div>
   );
 }
 

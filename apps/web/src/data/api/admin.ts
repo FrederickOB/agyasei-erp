@@ -19,6 +19,7 @@ import {
   deleteRoleInput,
   endAssignmentInput,
   issueEnrolmentCodeInput,
+  reissueUserInviteInput,
   revokeDeviceInput,
   setDeviceScopeInput,
   setDeviceStatusInput,
@@ -30,6 +31,7 @@ import {
   type DeleteRoleInput,
   type EndAssignmentInput,
   type IssueEnrolmentCodeInput,
+  type ReissueUserInviteInput,
   type RevokeDeviceInput,
   type SetDeviceScopeInput,
   type SetDeviceStatusInput,
@@ -132,6 +134,36 @@ export interface IssuedCode {
    */
   readonly enrolUrl: string | null;
 }
+
+/**
+ * A staff set-up link (D4): for a person with no email of their own, handed
+ * over by whoever added them. The token exists only in this answer — the server
+ * keeps a hash — so a lost link is replaced, never shown again.
+ */
+export interface StaffSetupLink {
+  readonly url: string;
+  readonly expiresAt: string;
+}
+
+/** What adding a person, or asking for a fresh link, answers. */
+export interface PersonSetUp {
+  readonly userId: string;
+  /** Null when they set up from their own email, or the server has no PUBLIC_WEB_URL. */
+  readonly setupLink: StaffSetupLink | null;
+}
+
+const mapPersonSetUp =
+  (path: string) =>
+  (json: unknown): PersonSetUp => {
+    const r = asRecord(json, path);
+    const link = r['setupLink'];
+    if (link === undefined || link === null) return { userId: asString(r['userId'], 'userId'), setupLink: null };
+    const l = asRecord(link, `${path}.setupLink`);
+    return {
+      userId: asString(r['userId'], 'userId'),
+      setupLink: { url: asString(l['url'], 'setupLink.url'), expiresAt: asString(l['expiresAt'], 'setupLink.expiresAt') },
+    };
+  };
 
 const mapLocations = (json: unknown): AdminLocation[] =>
   asArray(json, 'admin.locations.list').map((v, i) => {
@@ -264,7 +296,18 @@ function mutate<I>(schema: Parameters<typeof guard>[0], path: string, input: I, 
   return apiMutate(path, input, ack, o);
 }
 
-export const createUser = (i: CreateUserInput, o: ApiCallOptions = {}) => mutate(createUserInput, 'admin.users.create', i, o);
+export function createUser(i: CreateUserInput, o: ApiCallOptions = {}): Promise<ApiResult<PersonSetUp>> {
+  const bad = guard(createUserInput, 'admin.users.create', i);
+  if (bad !== null) return Promise.resolve(bad);
+  return apiMutate('admin.users.create', i, mapPersonSetUp('admin.users.create'), o);
+}
+
+/** A fresh set-up link for someone who has never signed in; it replaces the last. */
+export function reissueSetupLink(i: ReissueUserInviteInput, o: ApiCallOptions = {}): Promise<ApiResult<PersonSetUp>> {
+  const bad = guard(reissueUserInviteInput, 'admin.users.reissueInvite', i);
+  if (bad !== null) return Promise.resolve(bad);
+  return apiMutate('admin.users.reissueInvite', i, mapPersonSetUp('admin.users.reissueInvite'), o);
+}
 export const setUserStatus = (i: SetUserStatusInput, o: ApiCallOptions = {}) => mutate(setUserStatusInput, 'admin.users.setStatus', i, o);
 export const assignRole = (i: AssignRoleInput, o: ApiCallOptions = {}) => mutate(assignRoleInput, 'admin.users.assignRole', i, o);
 export const endAssignment = (i: EndAssignmentInput, o: ApiCallOptions = {}) => mutate(endAssignmentInput, 'admin.users.endAssignment', i, o);
