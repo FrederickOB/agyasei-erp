@@ -12,7 +12,7 @@
    accent. Mint means "sent", amber means "kept, waiting" — the sync states the
    whole product is about — and they are used for nothing else. */
 :root {
-  --radius: 0.75rem;
+  --radius: 0.625rem;
   --background: #f4f4f8;
   --foreground: #17162b;
   --card: #ffffff;
@@ -100,6 +100,13 @@
   box-shadow: 0 1px 2px rgb(23 22 43 / 0.04), 0 8px 24px -12px rgb(23 22 43 / 0.08);
 }
 
+/* The role tabs' sliding pill: 100px wide, stretched to the active tab. */
+.tab-ink {
+  width: 100px;
+  transform-origin: 0 50%;
+  transform: translate3d(var(--x, 0px), 0, 0) scaleX(var(--s, 0));
+}
+
 /* --- Motion ----------------------------------------------------------------
    One curve (--ease), transform and opacity only, everything one-shot except
    things that are actually live (the 3D network, the demo's wire and spinners).
@@ -155,18 +162,53 @@
     40% { transform: translate3d(8px, 0, 0); }
     100% { transform: none; }
   }
-  /* Head office's total ticks up when sales arrive. */
-  .tick-up { animation: tick-up 0.4s var(--ease) both; }
-  @keyframes tick-up {
-    from { opacity: 0; transform: translate3d(0, 40%, 0); }
-  }
   .bar-grow { transform-origin: bottom; animation: bar-grow 0.5s var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
   @keyframes bar-grow {
     from { transform: scaleY(0); }
   }
+  /* Isometric scenes (components/iso): each part builds in once, in order,
+     when the scene's [data-reveal] wrapper scrolls into view. */
+  .iso-drop, .iso-rise, .iso-pop, .iso-fade {
+    transition:
+      opacity 0.45s var(--ease),
+      transform 0.6s var(--ease);
+    transition-delay: calc(var(--i, 0) * 90ms + 150ms);
+  }
+  .iso-pop { transform-box: fill-box; transform-origin: 50% 100%; }
+  [data-reveal]:not([data-shown]) .iso-drop { opacity: 0; transform: translate3d(0, -16px, 0); }
+  [data-reveal]:not([data-shown]) .iso-rise { opacity: 0; transform: translate3d(0, 10px, 0); }
+  [data-reveal]:not([data-shown]) .iso-pop { opacity: 0; transform: scale(0.5); }
+  [data-reveal]:not([data-shown]) .iso-fade { opacity: 0; }
+
+  /* Inside a revealed block, a second beat: .then-in follows the block in
+     (--t is its place in the beat), .pop-in settles from a little smaller. */
+  .then-in, .pop-in {
+    transition:
+      opacity 0.4s var(--ease),
+      transform 0.5s var(--ease);
+    transition-delay: calc(var(--d, 0) * 50ms + var(--t, 1) * 130ms);
+  }
+  [data-reveal]:not([data-shown]) .then-in { opacity: 0; transform: translate3d(-8px, 0, 0); }
+  [data-reveal]:not([data-shown]) .pop-in { opacity: 0; transform: scale(0.8); }
+
+  /* The role tabs' pill slides to the chosen tab (set through the CSSOM). */
+  .tab-ink[data-ready] { transition: transform 0.35s var(--ease); }
+
+  /* An answer settles in as its question opens. */
+  details[open] > .faq-a { animation: rise 0.35s var(--ease) both; }
+
   /* The feature card's receipt prints once, when the card scrolls into view. */
   [data-shown] .receipt-print { animation: receipt 0.9s var(--ease) 0.25s both; }
   @keyframes receipt {
     from { transform: translate3d(0, -100%, 0); }
   }
+}
+
+/* StatusMark's settle when a sale lands (React Bits; it injected this as a <style> tag,
+   which the CSP blocks). The component only applies it under motion-safe. */
+@keyframes sm-settle {
+  0% { transform: scale(1); }
+  25% { transform: scale(0.88); }
+  60% { transform: scale(1.075); }
+  100% { transform: scale(1); }
 }

@@ -1,9 +1,9 @@
 import { demoRequestBody, type DemoRequestBody } from '@erp/contracts/public';
 import { useMutation } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, Clock, Loader2, MonitorSmartphone, Send } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, MonitorSmartphone } from 'lucide-react';
 import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Button } from '@/components/ui/button';
+import FoldSend from '@/components/bits/fold-send';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -89,26 +89,39 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
     // Never retried automatically: a request the API took and a network that
     // then dropped the answer would be sent twice. The visitor presses again.
     retry: false,
-    onSuccess: () => navigate('/thanks', { replace: true }),
   });
+  // The request the send button is about to post, checked and normalised.
+  const ready = useRef<DemoRequestBody | null>(null);
 
   const set = (f: keyof Fields) => (value: string) => {
     setFields((prev) => ({ ...prev, [f]: value }));
     if (f !== 'website' && errors[f]) setErrors((prev) => ({ ...prev, [f]: undefined }));
   };
 
+  // The send button presses itself on Enter in a field (it is the form's
+  // submit button) and handles the press: the form never submits on its own.
   function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!endpoint || send.isPending) return;
+  }
+
+  /** Checks the fields before the button folds; a wrong field stops it there. */
+  function canSend(): boolean {
+    if (!endpoint || send.isPending) return false;
     const result = validate(fields, Math.max(0, Math.round(now() - opened.current)));
     if (!result.ok) {
       setErrors(result.errors);
       const first = (Object.keys(FIELD_ERROR) as FieldName[]).find((f) => result.errors[f]);
       if (first) document.getElementById(id(first))?.focus();
-      return;
+      return false;
     }
     setErrors({});
-    send.mutate(result.body, { onError: () => summary.current?.focus() });
+    ready.current = result.body;
+    return true;
+  }
+
+  async function deliver(): Promise<void> {
+    if (!ready.current) throw new Error('Nothing to send');
+    await send.mutateAsync(ready.current);
   }
 
   const aria = (f: FieldName, hasHint = false) => ({
@@ -123,27 +136,35 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
   return (
     <div className="mx-auto grid max-w-6xl gap-12 px-4 py-14 sm:px-6 lg:grid-cols-[1fr_1.4fr]">
       <div>
-        <h1 className="text-4xl font-bold tracking-tight">Ask for a demo</h1>
+        <h1 className="text-4xl font-semibold tracking-[-0.025em] sm:text-5xl">Ask for a demo</h1>
         <p className="mt-4 text-lg text-muted-foreground">
           Tell us a little about your business and we will set up a demo that looks like it — then show it to you with the network switched off.
         </p>
         <ul className="mt-8 space-y-4 text-muted-foreground">
           <li className="flex gap-3">
-            <Clock className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" /> We reply within two working days.
+            <Clock className="mt-0.5 size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>We reply within two working days.</span>
           </li>
           <li className="flex gap-3">
-            <MonitorSmartphone className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" /> The demo runs on a tablet or a laptop, in person or on a call.
+            <MonitorSmartphone className="mt-0.5 size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>The demo runs on a tablet or a laptop, in person or on a call.</span>
           </li>
           <li className="flex gap-3">
-            <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" /> We use your details only to reply. See{' '}
-            <Link className="font-medium text-primary underline-offset-4 hover:underline" to="/privacy">privacy</Link>.
+            <CheckCircle2 className="mt-0.5 size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>
+              We use your details only to reply. See{' '}
+              <Link className="text-violet-ink underline underline-offset-4 decoration-violet-ink/30 transition-colors hover:decoration-violet-ink" to="/privacy">
+                privacy
+              </Link>
+              .
+            </span>
           </li>
         </ul>
       </div>
 
-      <div className="rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
+      <div className="surface rounded-2xl p-6 sm:p-8">
         {!endpoint ? (
-          <div role="status" data-testid="form-off" className="rounded-lg bg-muted p-4 text-muted-foreground">
+          <div role="status" data-testid="form-off" className="mb-6 rounded-lg bg-muted px-4 py-3 text-sm text-muted-foreground">
             The demo form is not taking requests on this copy of the site.
           </div>
         ) : null}
@@ -187,7 +208,7 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
           </Field>
 
           <fieldset className="grid gap-3" aria-describedby={errors.outletsBand ? `${id('outletsBand')}-error` : undefined}>
-            <legend className="mb-1 text-sm font-semibold">How many outlets do you run?</legend>
+            <legend className="mb-1 text-sm font-medium">How many outlets do you run?</legend>
             <RadioGroup
               id={id('outletsBand')}
               name="outletsBand"
@@ -210,7 +231,7 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
             ) : null}
           </fieldset>
 
-          <Field id={id('message')} label={<>Anything we should know? <Optional /></>} hint="What you sell, how you sell on credit, what you use today." error={errors.message}>
+          <Field id={id('message')} label={<>Anything we should know? <Optional /></>} hint="What you sell, how you sell on credit, what you use today" error={errors.message}>
             <Textarea {...aria('message', true)} rows={4} maxLength={2000} value={fields.message} onChange={(e) => set('message')(e.target.value)} />
           </Field>
 
@@ -221,17 +242,28 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
             <input id={id('website')} name="website" type="text" tabIndex={-1} autoComplete="off" value={fields.website} onChange={(e) => set('website')(e.target.value)} />
           </div>
 
-          <Button type="submit" size="lg" disabled={!endpoint || send.isPending} className="w-full sm:w-auto sm:justify-self-start">
-            {send.isPending ? (
-              <>
-                <Loader2 className="animate-spin" aria-hidden="true" /> Sending…
-              </>
-            ) : (
-              <>
-                Send request <Send />
-              </>
-            )}
-          </Button>
+          {/* Folds into a paper plane while the request is on its way, flies off
+              when the API has it, and offers to try again if it did not. */}
+          <FoldSend
+            type="submit"
+            label="Send request"
+            pendingLabel="Sending"
+            successLabel="Sent"
+            retryLabel="Try again"
+            background="#6b5ce7"
+            color="#ffffff"
+            successColor="#ffffff"
+            errorColor="#ffffff"
+            width={188}
+            height={48}
+            radius={10}
+            disabled={!endpoint}
+            canSend={canSend}
+            onSend={deliver}
+            onSuccess={() => navigate('/thanks', { replace: true })}
+            onError={() => summary.current?.focus()}
+            className="justify-self-start text-[15px]"
+          />
         </form>
       </div>
     </div>

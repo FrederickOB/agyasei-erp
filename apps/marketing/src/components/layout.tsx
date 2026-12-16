@@ -18,6 +18,7 @@ const NAV = [
   { href: '/#features', label: 'Product' },
   { href: '/#try-it', label: 'Try it offline' },
   { href: '/#start', label: 'How it starts' },
+  { href: '/#faq', label: 'Questions' },
 ] as const;
 
 export function Layout() {

@@ -4,6 +4,7 @@ import { lazy, Suspense, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../src/App';
+import Counter from '../src/components/bits/counter';
 import { ChunkBoundary } from '../src/components/chunk-boundary';
 import { DemoRequestError, submitDemoRequest } from '../src/lib/api';
 import { countries, demoEndpoint } from '../src/lib/site';
@@ -195,6 +196,8 @@ describe('the demo page', () => {
       fireEvent.click(screen.getByRole('button', { name: /send request/i }));
     });
     await waitFor(() => expect(screen.getByTestId('form-error').textContent).toMatch(/try again in a few minutes/));
+    // The send button unfolds into a retry instead of flying off.
+    expect(await screen.findByRole('button', { name: /send failed\. try again/i })).toBeTruthy();
     expect((view.container.querySelector('[name="company"]') as HTMLInputElement).value).toBe('Mensah Trading');
     expect(screen.queryByText('thanks page')).toBeNull();
     spy.mockRestore();
@@ -231,5 +234,53 @@ describe('routes', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/did not load/);
     expect(screen.getByRole('button', { name: /try again/i })).toBeTruthy();
     quiet.mockRestore();
+  });
+});
+
+describe('the home page sells with what is built', () => {
+  it('shows each role in turn, by click and by arrow key, one panel at a time', async () => {
+    wrap(<AppRoutes />, '/');
+    const owner = await screen.findByRole('tab', { name: 'Owner' });
+    expect(owner.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+    expect(screen.getByRole('tabpanel').textContent).toMatch(/every outlet on one screen/i);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Counter staff' }));
+    expect(screen.getByRole('tab', { name: 'Counter staff' }).getAttribute('aria-selected')).toBe('true');
+    expect(owner.getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tabpanel').textContent).toMatch(/mobile money/i);
+
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Accounts' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' });
+    expect(owner.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('answers the cost question without a figure, and the FAQ is reachable from the nav', async () => {
+    wrap(<AppRoutes />, '/');
+    expect(await screen.findByText(/we give you a price after the demo/i)).toBeTruthy();
+    expect(document.getElementById('faq')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Questions' })[0]?.getAttribute('href')).toBe('/#faq');
+  });
+});
+
+describe('the rolling counter shows money exactly', () => {
+  // It reads pesewas as bigint and formats an exact decimal string, never a float.
+  it.each([
+    [1_842_375n, 'GH₵ 18,423.75'],
+    [5n, 'GH₵ 0.05'],
+    [100n, 'GH₵ 1.00'],
+    [0n, 'GH₵ 0.00'],
+    [-123_456n, 'GH₵ -1,234.56'],
+    [900_719_925_474_099_312n, 'GH₵ 9,007,199,254,740,993.12'],
+  ])('%s pesewas reads as %s', (minor, text) => {
+    const { container } = render(<Counter minor={minor} prefix="GH₵ " />);
+    expect(container.querySelector('span > span')?.textContent).toBe(text);
+  });
+
+  it('rolls to a new amount without losing a pesewa', () => {
+    const { container, rerender } = render(<Counter minor={1_842_375n} prefix="GH₵ " />);
+    rerender(<Counter minor={1_842_375n + 9_650n} prefix="GH₵ " />);
+    expect(container.querySelector('span > span')?.textContent).toBe('GH₵ 18,520.25');
   });
 });
