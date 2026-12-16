@@ -24,7 +24,7 @@ is its own file, `infra/fly/poc-api.toml`.
 | Piece                     | Production (ADR-0003 A2)                                 | This POC                                                                     | What is given up                                                                                                     |
 | ------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Postgres                  | Supabase London, Small compute, **PITR**                 | Supabase **Free**                                                            | PITR and backups; 500 MB; pauses after 7 idle days                                                                   |
-| Sync service              | Self-hosted PowerSync on Fly, rules baked into the image | **PowerSync Cloud Free**                                                     | Rules deployed by paste, not by image; 50 concurrent devices; instance removed after 7 days with no device connected |
+| Sync service              | Self-hosted PowerSync on Fly, rules baked into the image | **PowerSync Cloud Free**                                                     | Rules deployed by paste, not by image; 50 concurrent devices; instance deactivated after 7 days with no device connected |
 | API + worker + migrations | Fly: `api` ×2, `worker` ×1, `release_command`            | **One Fly machine** (`combined.js`, shared-cpu-1x, 512 MB), Fly Free plan     | One instance, so a deploy is a short outage; a worker crash restarts the API too; ~$3.70/mo of the free $5           |
 | PWA                       | nginx on Fly                                             | **Render static site**                                                       | `release.json` is a build file, not runtime-set                                                                      |
 | Region                    | London                                                   | Supabase **Ireland** (`eu-west-1`) · Fly **London** (`lhr`) · Render CDN (PWA) · PowerSync EU | ~10 ms API↔database (London is Fly's nearest region to Ireland); production stays London                              |
@@ -169,7 +169,7 @@ config is `infra/fly/poc-api.toml`.
    | `CORS_ORIGINS`                                              | the PWA's origin, e.g. `https://erp-poc-web-tbqk.onrender.com`  |
    | `ERP_SIGNING_JWKS`, `ERP_LEASE_JWKS`                        | step 3                                                     |
    | `OIDC_ISSUER`, `OIDC_CLIENT_ID`                             | step 2                                                     |
-   | `IDP_PROVIDER=zitadel`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` _(optional)_ | step 2: a service user with ORG_USER_MANAGER on the org; self-registration **off** |
+   | `IDP_PROVIDER=zitadel`, `ZITADEL_ORG_ID`, `ZITADEL_SERVICE_PAT` _(optional)_ | step 2: a service account (Organization → Users → **Service Accounts**; Zitadel called them service users) given ORG_USER_MANAGER under the organisation's **Administrators** (formerly Managers); self-registration **off** |
    | `OIDC_ACCOUNT_URL` | step 2.5: `https://<your-instance-domain>/ui/console/users/me` |
    | `JOBS_HEARTBEAT_URL`                                        | step 7.2                                                   |
    | `ALERT_WEBHOOK_URL` _(optional)_                            | step 7.3                                                   |
@@ -323,6 +323,10 @@ thanked but not stored. So is a sixth request in an hour from one address.
 3. _Optional:_ a Slack incoming-webhook URL as `ALERT_WEBHOOK_URL` — the alert body's `text` field
 
    is Slack's format.
+4. **The `keep-poc-awake` workflow** (GitHub Actions, free) checks `/readyz` every 30 minutes and,
+   when the repository variable `POC_POWERSYNC_URL` holds the instance URL, PowerSync's liveness
+   probe too. It is the only outside check on PowerSync: a deactivated instance (§9) fails it, and
+   GitHub emails whoever last changed the workflow's schedule.
 
 ## 8. Create the demo company and bring its first device online
 
@@ -393,11 +397,40 @@ on a **second** demo company:
 
 If any step fails on the day, fall back to `pnpm poc:setup` (above). It is kept on purpose.
 
+**Drilled 15–16 December 2026** on a demo company ("Nana Bakery", General distribution), API build
+`3c2eec8`. Steps 1–6 passed. Step 7 was **deliberately not done**: the operator secrets stay set so
+the console can onboard tenant #1. Unset them once it has. What the drill found:
+
+- **Step 2 refused** "the identity provider is not configured on this server (IDP_PROVIDER)": the
+  Zitadel admin settings had never been set on Fly. Set `IDP_PROVIDER`, `ZITADEL_ORG_ID`,
+  `ZITADEL_SERVICE_PAT` and `OIDC_ACCOUNT_URL` (§5a) before drilling. The console's New
+  business form also drew its fields outside their cards (fixed, PR #56).
+- **Step 3: no invitation email.** The owner's address already had a verified Zitadel identity, so
+  provisioning *linked* to it (`"op":"link","outcome":"existing"`) and sent nothing, by design.
+  To see the email, use an address Zitadel has never seen (a `+tag` alias works).
+- **Step 4 stuck on "Getting this till ready".** The PowerSync instance had been deactivated for
+  inactivity (§9): its hostname no longer resolved, and `ops.js signals` showed no replication slot
+  (`replication_slot_missing`, unseen because `ALERT_WEBHOOK_URL` was not set). Deploying its sync
+  rules again restarted it at the **same** URL; nothing on Fly or Render changed.
+- **Step 5: People → add returned no link.** The server issued it but the screen discarded it.
+  Fixed in PR #59: the link shows with a QR code, and **New set-up link** reissues one. The same PR
+  turned a duplicate role grant's 500 into a `CONFLICT`.
+
 ## 9. Living with the free tiers
 
-- **Weekly:** open the app on at least one device. PowerSync Free removes an instance that no device
-has connected to for 7 days. Re-creating it (step 4 and step 6) costs every device a full re-sync —
-not data: buckets are rebuilt from Postgres, and writes go through the API, never PowerSync.
+- **Weekly:** open the app on at least one device. PowerSync Free deactivates an instance that no
+device has connected to for 7 days: its hostname stops resolving, its replication slot is dropped
+(`ops.js signals` → `replication_slot_missing`), and every device waits on "Getting this till
+ready". **Restart it, don't re-create it:** in the PowerSync dashboard, open the same instance,
+check its database connection and client auth (step 6) are still there, paste
+`infra/powersync/sync_rules.yaml` from `main`, and deploy. It comes back at the same URL (16
+December 2026), so `POWERSYNC_URL` and `VITE_POWERSYNC_URL` stay as they are; then confirm a slot
+is back with `fly ssh console -a agyasei-api -C "node dist/bin/ops.js signals"`. Only if the
+dashboard no longer lists it, create a new one (step 4 and step 6) and change both URLs. Either way
+every device re-syncs in full — not data: buckets are rebuilt from Postgres, and writes go through
+the API, never PowerSync. The `keep-poc-awake` workflow probes the instance every 30 minutes when
+the repository variable `POC_POWERSYNC_URL` is set, and a failed run emails you; the probe does not
+count as activity and will not keep it alive.
 - **If PowerSync is removed or disconnected for good,** its replication slot keeps WAL on a small free
 disk, and Supabase makes a full database read-only. `ops.sync_health` pages at 256 MB retained
 (`SLOT_RETAINED_GIB=0.25`). To release it: SQL editor →
