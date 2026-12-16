@@ -19,7 +19,7 @@
 # cost every device a re-sync (§9.8 Case B) — it is a decision, not a reflex.
 
 # journeyapps/powersync-service:1.24.0 — the version the dev stack runs.
-FROM journeyapps/powersync-service@sha256:4c6c2c4312e7339206dfbc5cc385ae2a6e29e2908fa0b2a2d669f07f3c959635
+FROM journeyapps/powersync-service@sha256:c08305a4f413291589de54b1b0ab08dcf41cac8eeb6bb07c81713271f65db62d
 
 COPY --chown=901:901 infra/fly/powersync/config.yaml /config/config.yaml
 COPY --chown=901:901 infra/powersync/sync_rules.yaml /config/sync_rules.yaml
