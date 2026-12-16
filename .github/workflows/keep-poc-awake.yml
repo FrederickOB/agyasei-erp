@@ -1,26 +1,28 @@
-# Keep the hosted POC's API awake through the trading day.
+# Check the hosted POC from outside, and say so loudly when it is down.
 #
-# The POC runs on Render's FREE plan (render.yaml), which puts the API to sleep
-# after 15 minutes without a request and takes ≈30 s to answer the first one
-# after that (measured 25 Nov 2026: 30.1 s cold, 0.5 s warm). A tablet needs
-# that API to reconnect its sync stream, so every morning and every wake from
-# a long idle spell sat ≈30 s on "Connecting" before anything synced.
+# This used to keep a sleeping Render API warm. The API moved to Fly on
+# 2 December 2026 (poc-api.toml: auto_stop_machines = "off",
+# min_machines_running = 1), which never sleeps, and this job went on pinging
+# the retired Render address and failing unread. It now does two checks:
 #
-# One request every 10 minutes keeps it warm. Only 05:00–21:59 UTC (Ghana is
-# UTC+0 all year), not round the clock: ≈17 h a day is ≈530 of the free plan's
-# 750 instance-hours a month, leaving room for anything else on the account.
-# /readyz also touches the database, which keeps the free Supabase project
-# from pausing for inactivity.
+#   1. The API's /readyz on Fly, which also touches the database.
+#   2. The PowerSync instance's liveness probe, when POC_POWERSYNC_URL is set.
+#      PowerSync Cloud Free deactivates an instance no device has connected to
+#      for a week; its hostname then stops resolving and every device sits on
+#      "Getting this till ready". On 15–16 December 2026 that went unseen for
+#      days (no ALERT_WEBHOOK_URL). A probe does not count as activity and
+#      will not keep the instance alive. It only reports that the instance is
+#      gone, so it can be restarted by deploying its rules again (runbook §9).
 #
-# Free for a public repository. Deploys nothing and holds no secrets. GitHub
-# runs schedules best-effort (a run can be late) and only from the default
-# branch, and pauses scheduled workflows in a repository with no activity for
-# 60 days. Set the repository variable POC_API_URL if the API moves.
+# A failed scheduled run emails whoever last changed the schedule below. That
+# is the alert. Free for a public repository; deploys nothing and holds no
+# secrets: both URLs are public (the PowerSync one ships in the PWA bundle).
+# Set the repository variables POC_API_URL or POC_POWERSYNC_URL if either moves.
 name: keep-poc-awake
 
 on:
   schedule:
-    - cron: '*/10 5-21 * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -34,11 +36,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: GET /readyz
+      - name: GET /readyz (API)
         env:
           POC_API_URL: ${{ vars.POC_API_URL }}
         run: |
-          url="${POC_API_URL:-https://erp-poc-api.onrender.com}"
-          curl --silent --show-error --fail --max-time 120 --retry 2 --retry-delay 5 \
+          url="${POC_API_URL:-https://agyasei-api.fly.dev}"
+          curl --silent --show-error --fail --max-time 60 --retry 2 --retry-delay 5 \
             --output /dev/null --write-out "readyz %{http_code} in %{time_total}s\n" \
             "${url%/}/readyz"
+      - name: GET /probes/liveness (PowerSync)
+        env:
+          POC_POWERSYNC_URL: ${{ vars.POC_POWERSYNC_URL }}
+        run: |
+          if [ -z "$POC_POWERSYNC_URL" ]; then
+            echo "POC_POWERSYNC_URL is not set: skipping the PowerSync check"
+            exit 0
+          fi
+          curl --silent --show-error --fail --max-time 30 --retry 2 --retry-delay 5 \
+            --output /dev/null --write-out "powersync %{http_code} in %{time_total}s\n" \
+            "${POC_POWERSYNC_URL%/}/probes/liveness" \
+            || { echo "::error::PowerSync is not answering: if its hostname no longer resolves, the free instance was deactivated. Restart it by deploying its sync rules (docs/poc-runbook.md §9)."; exit 1; }
