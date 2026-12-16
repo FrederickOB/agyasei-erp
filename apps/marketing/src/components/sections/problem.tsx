@@ -1,6 +1,7 @@
-import { ArrowRight } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import ScrollStack, { ScrollStackItem } from '@/components/bits/scroll-stack';
 import { OfflineOutletScene } from '@/components/iso/scenes';
+import { useReducedMotion } from '@/lib/motion';
+import { PRODUCT_NAME } from '@/lib/site';
 
 /** What goes wrong today in a business with several outlets, and what changes. */
 const PAINS = [
@@ -27,6 +28,7 @@ const PAINS = [
 ] as const;
 
 export function ProblemSection() {
+  const reduce = useReducedMotion();
   return (
     <section id="why" aria-labelledby="why-title" className="scroll-mt-24 py-24 sm:py-32">
       <div className="mx-auto grid max-w-6xl gap-12 px-4 sm:px-6 lg:grid-cols-[1fr_1.5fr] lg:gap-16">
@@ -41,15 +43,36 @@ export function ProblemSection() {
           <OfflineOutletScene className="mt-10 w-full max-w-sm" />
         </div>
 
-        <ol className="border-b">
-          {PAINS.map((p, i) => (
-            <li key={p.before} data-reveal style={{ '--d': i } as CSSProperties} className="grid gap-2 border-t py-6 md:grid-cols-[1fr_auto_1fr] md:items-start md:gap-6">
-              <p className="text-[17px] font-medium leading-snug">{p.before}</p>
-              <ArrowRight className="then-in hidden size-4 translate-y-1 text-muted-foreground [--t:1] md:block" strokeWidth={1.75} aria-hidden="true" />
-              <p className="then-in leading-relaxed text-muted-foreground [--t:2]">{p.after}</p>
-            </li>
-          ))}
-        </ol>
+        {/* The pairs stack as you scroll: each answer slides over the last and
+            the ones beneath sink back a little. Window scroll only, never the
+            wheel: the page scrolls as it always does. */}
+        <div role="list" aria-label="What changes" className="min-w-0">
+          <ScrollStack
+            useWindowScroll
+            smoothScroll={false}
+            stackPosition={96}
+            itemDistance={56}
+            itemStackDistance={20}
+            itemScale={reduce ? 0 : 0.04}
+            baseScale={0.88}
+            dimAmount={0.12}
+            holdDistance={48}
+          >
+            {PAINS.map((p, i) => (
+              <ScrollStackItem key={p.before} itemClassName="min-h-[260px] p-6 sm:p-8">
+                <div role="listitem" className="flex h-full flex-col">
+                  <p className="text-xs tabular-nums text-muted-foreground">
+                    {i + 1} of {PAINS.length}
+                  </p>
+                  <p className="mt-5 text-xs font-medium text-muted-foreground">Today</p>
+                  <p className="mt-1.5 leading-snug text-muted-foreground">{p.before}</p>
+                  <p className="mt-6 border-t pt-5 text-xs font-medium text-violet-ink">With {PRODUCT_NAME}</p>
+                  <p className="mt-1.5 text-lg font-medium leading-snug tracking-[-0.01em] text-pretty sm:text-xl">{p.after}</p>
+                </div>
+              </ScrollStackItem>
+            ))}
+          </ScrollStack>
+        </div>
       </div>
     </section>
   );

@@ -162,11 +162,6 @@
     40% { transform: translate3d(8px, 0, 0); }
     100% { transform: none; }
   }
-  /* Head office's total ticks up when sales arrive. */
-  .tick-up { animation: tick-up 0.4s var(--ease) both; }
-  @keyframes tick-up {
-    from { opacity: 0; transform: translate3d(0, 40%, 0); }
-  }
   .bar-grow { transform-origin: bottom; animation: bar-grow 0.5s var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
   @keyframes bar-grow {
     from { transform: scaleY(0); }
@@ -207,4 +202,13 @@
   @keyframes receipt {
     from { transform: translate3d(0, -100%, 0); }
   }
+}
+
+/* StatusMark's settle when a sale lands (React Bits; it injected this as a <style> tag,
+   which the CSP blocks). The component only applies it under motion-safe. */
+@keyframes sm-settle {
+  0% { transform: scale(1); }
+  25% { transform: scale(0.88); }
+  60% { transform: scale(1.075); }
+  100% { transform: scale(1); }
 }

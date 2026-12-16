@@ -1,7 +1,9 @@
 import { Check, Clock3 } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { formatMinor } from '@/components/offline-demo';
-import { setVar } from '@/lib/motion';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { CardSwapHandle } from '@/components/bits/card-swap';
+import { ChunkBoundary } from '@/components/chunk-boundary';
+import { formatMinor } from '@/lib/money';
+import { setVar, useReducedMotion } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
 /**
@@ -65,8 +67,49 @@ const ROLES: readonly Role[] = [
   },
 ];
 
+const RolesDeck = lazy(() => import('@/components/roles-deck'));
+
+/** True while the media query matches; false before the first check and in tests. */
+function useMedia(query: string): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setOn(list.matches);
+    update();
+    list.addEventListener?.('change', update);
+    return () => list.removeEventListener?.('change', update);
+  }, [query]);
+  return on;
+}
+
 export function RolesSection() {
   const [active, setActive] = useState(0);
+  // On wide screens the pictures are a deck that cycles on its own until the
+  // visitor picks a role, and the tab follows whichever card is in front.
+  const wide = useMedia('(min-width: 1024px)');
+  const reduce = useReducedMotion();
+  const [touched, setTouched] = useState(false);
+  const deck = useRef<CardSwapHandle>(null);
+  // While the deck travels to a chosen card it passes the ones between; the
+  // tab stays on the choice instead of flickering through them.
+  const heading = useRef<number | null>(null);
+
+  const choose = (i: number) => {
+    setActive(i);
+    setTouched(true);
+    if (wide && i !== active) {
+      heading.current = i;
+      deck.current?.show(i);
+    }
+  };
+
+  const onDeckChange = (i: number) => {
+    if (heading.current !== null) {
+      if (i === heading.current) heading.current = null;
+      return;
+    }
+    setActive(i);
+  };
   const uid = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const ink = useRef<HTMLSpanElement>(null);
@@ -94,7 +137,7 @@ export function RolesSection() {
     if (!step) return;
     e.preventDefault();
     const next = (active + step + ROLES.length) % ROLES.length;
-    setActive(next);
+    choose(next);
     tabs.current[next]?.focus();
   };
 
@@ -126,7 +169,7 @@ export function RolesSection() {
                 aria-selected={i === active}
                 aria-controls={`${uid}-panel`}
                 tabIndex={i === active ? 0 : -1}
-                onClick={() => setActive(i)}
+                onClick={() => choose(i)}
                 className={cn(
                   'relative h-9 shrink-0 rounded-lg px-4 text-sm font-medium transition-colors duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60',
                   i === active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
@@ -138,13 +181,12 @@ export function RolesSection() {
           </div>
 
           <div
-            key={role.key}
             id={`${uid}-panel`}
             role="tabpanel"
             aria-labelledby={`${uid}-tab-${role.key}`}
-            className="rise mt-6 grid items-center gap-10 rounded-2xl border bg-background p-6 sm:p-10 lg:grid-cols-[1fr_1.1fr]"
+            className="mt-6 grid items-center gap-10 rounded-2xl border bg-background p-6 sm:p-10 lg:grid-cols-[1fr_1.1fr]"
           >
-            <div>
+            <div key={role.key} className="rise">
               <h3 className="text-2xl font-medium tracking-[-0.01em] text-balance sm:text-3xl">{role.title}</h3>
               <ul className="mt-6 space-y-3">
                 {role.points.map((p) => (
@@ -155,13 +197,27 @@ export function RolesSection() {
                 ))}
               </ul>
             </div>
-            <div aria-hidden="true">
-              <role.picture />
-            </div>
+            {wide ? (
+              <ChunkBoundary resetKey="roles-deck" fallback={<StaticPicture role={role} />}>
+                <Suspense fallback={<StaticPicture role={role} />}>
+                  <RolesDeck roles={ROLES} autoplay={!touched && !reduce} onChange={onDeckChange} onCardClick={choose} handle={deck} />
+                </Suspense>
+              </ChunkBoundary>
+            ) : (
+              <StaticPicture key={`${role.key}-picture`} role={role} />
+            )}
           </div>
         </div>
       </div>
     </section>
+  );
+}
+
+function StaticPicture({ role }: { role: Role }) {
+  return (
+    <div aria-hidden="true" className="rise">
+      <role.picture />
+    </div>
   );
 }
 

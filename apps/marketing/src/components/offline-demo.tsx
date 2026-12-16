@@ -1,5 +1,9 @@
 import { Building2, Check, Clock3, CloudOff, Wifi } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import Counter from '@/components/bits/counter';
+import SquishSwitch from '@/components/bits/squish-switch';
+import StatusMark from '@/components/bits/status-mark';
+import { formatMinor } from '@/lib/money';
 import { useInView, useReducedMotion } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
@@ -29,14 +33,6 @@ const PRODUCTS: readonly Product[] = [
 /** Sales the other outlets have already sent today, so head office is never empty. */
 const OTHER_OUTLETS_MINOR = 1_842_375n;
 const OTHER_OUTLETS_COUNT = 214;
-
-export function formatMinor(minor: bigint, scale = 100n): string {
-  const neg = minor < 0n;
-  const abs = neg ? -minor : minor;
-  const whole = (abs / scale).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const frac = (abs % scale).toString().padStart(scale.toString().length - 1, '0');
-  return `${neg ? '−' : ''}GH₵ ${whole}.${frac}`;
-}
 
 interface Sale {
   id: number;
@@ -147,25 +143,35 @@ export function OfflineDemo() {
                 <p className="truncate text-sm font-medium">Station Road · Counter 1</p>
                 <p className="text-xs text-muted-foreground">Tap a product to sell it</p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={online}
-                aria-label="Network"
-                onClick={() => {
-                  setTouched(true);
-                  setNetwork(!online);
-                }}
-                className={cn(
-                  'relative flex h-10 shrink-0 items-center gap-2 rounded-full pl-1.5 pr-3.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60',
-                  online ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800',
-                )}
-              >
-                <span className={cn('grid size-7 place-items-center rounded-full text-white transition-colors duration-150', online ? 'bg-mint' : 'bg-amber')}>
-                  {online ? <Wifi className="size-4" aria-hidden="true" /> : <CloudOff className="size-4" aria-hidden="true" />}
+              <div className="flex shrink-0 items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className={cn('hidden text-xs font-medium transition-colors duration-150 sm:inline', online ? 'text-emerald-800' : 'text-amber-800')}
+                >
+                  {online ? 'Online' : 'No network'}
                 </span>
-                {online ? 'Online' : 'No network'}
-              </button>
+                <SquishSwitch
+                  checked={online}
+                  onChange={(on) => {
+                    setTouched(true);
+                    setNetwork(on);
+                  }}
+                  ariaLabel="Network"
+                  trackColor="var(--amber)"
+                  trackOnColor="var(--mint)"
+                  thumbColor="#ffffff"
+                  thumbOnColor="#ffffff"
+                  width={60}
+                  height={34}
+                  thumb={
+                    online ? (
+                      <Wifi className="size-3.5 text-mint" strokeWidth={2.25} aria-hidden="true" />
+                    ) : (
+                      <CloudOff className="size-3.5 text-amber" strokeWidth={2.25} aria-hidden="true" />
+                    )
+                  }
+                />
+              </div>
             </div>
 
             <div className="grid gap-4 p-4 sm:grid-cols-[1.25fr_1fr]">
@@ -213,13 +219,15 @@ export function OfflineDemo() {
                       <span className="min-w-0 truncate font-medium">{s.product.name}</span>
                       <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
                         <span className="tabular-nums">{s.at}</span>
-                        {s.status === 'kept' ? (
-                          <Clock3 className="size-3.5 text-amber" aria-label="Kept on the tablet" />
-                        ) : s.status === 'sending' ? (
-                          <span className="size-3.5 rounded-full border-2 border-violet border-t-transparent motion-safe:animate-spin" aria-label="Sending" />
-                        ) : (
-                          <Check className="size-3.5 text-mint" aria-label="Synced" />
-                        )}
+                        <StatusMark
+                          status={s.status === 'kept' ? 'pending' : s.status === 'sending' ? 'running' : 'done'}
+                          spoken={s.status === 'kept' ? 'Kept on the tablet' : s.status === 'sending' ? 'Sending' : 'Synced'}
+                          color={s.status === 'kept' ? 'var(--amber)' : 'var(--violet)'}
+                          doneColor="var(--mint)"
+                          size={16}
+                          strokeWidth={2.25}
+                          fillOpacity={0.12}
+                        />
                       </span>
                     </li>
                   ))}
@@ -256,10 +264,8 @@ export function OfflineDemo() {
           Head office · every outlet
         </div>
         <p className="mt-5 text-xs text-muted-foreground">Sales today</p>
-        <p className="mt-1 overflow-hidden font-display text-[32px] font-medium leading-tight tabular-nums">
-          <span key={bump} className="tick-up inline-block">
-            {formatMinor(hqMinor)}
-          </span>
+        <p className="mt-1 font-display text-[32px] font-medium leading-tight tabular-nums">
+          <Counter minor={hqMinor} prefix="GH₵ " fontSize="inherit" fontWeight="inherit" duration={0.8} bounce={0.15} motionBlur={false} />
         </p>
         <p className="mt-1 text-xs text-muted-foreground">
           <span className="text-foreground tabular-nums">{hqCount}</span> sales across 6 outlets

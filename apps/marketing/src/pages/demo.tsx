@@ -1,9 +1,9 @@
 import { demoRequestBody, type DemoRequestBody } from '@erp/contracts/public';
 import { useMutation } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, Clock, Loader2, MonitorSmartphone, Send } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, MonitorSmartphone } from 'lucide-react';
 import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Button } from '@/components/ui/button';
+import FoldSend from '@/components/bits/fold-send';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -89,26 +89,39 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
     // Never retried automatically: a request the API took and a network that
     // then dropped the answer would be sent twice. The visitor presses again.
     retry: false,
-    onSuccess: () => navigate('/thanks', { replace: true }),
   });
+  // The request the send button is about to post, checked and normalised.
+  const ready = useRef<DemoRequestBody | null>(null);
 
   const set = (f: keyof Fields) => (value: string) => {
     setFields((prev) => ({ ...prev, [f]: value }));
     if (f !== 'website' && errors[f]) setErrors((prev) => ({ ...prev, [f]: undefined }));
   };
 
+  // The send button presses itself on Enter in a field (it is the form's
+  // submit button) and handles the press: the form never submits on its own.
   function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!endpoint || send.isPending) return;
+  }
+
+  /** Checks the fields before the button folds; a wrong field stops it there. */
+  function canSend(): boolean {
+    if (!endpoint || send.isPending) return false;
     const result = validate(fields, Math.max(0, Math.round(now() - opened.current)));
     if (!result.ok) {
       setErrors(result.errors);
       const first = (Object.keys(FIELD_ERROR) as FieldName[]).find((f) => result.errors[f]);
       if (first) document.getElementById(id(first))?.focus();
-      return;
+      return false;
     }
     setErrors({});
-    send.mutate(result.body, { onError: () => summary.current?.focus() });
+    ready.current = result.body;
+    return true;
+  }
+
+  async function deliver(): Promise<void> {
+    if (!ready.current) throw new Error('Nothing to send');
+    await send.mutateAsync(ready.current);
   }
 
   const aria = (f: FieldName, hasHint = false) => ({
@@ -229,17 +242,28 @@ export function DemoPage({ endpoint = demoEndpoint(), now = () => Date.now() }: 
             <input id={id('website')} name="website" type="text" tabIndex={-1} autoComplete="off" value={fields.website} onChange={(e) => set('website')(e.target.value)} />
           </div>
 
-          <Button type="submit" size="lg" disabled={!endpoint || send.isPending} className="w-full sm:w-auto sm:justify-self-start">
-            {send.isPending ? (
-              <>
-                <Loader2 className="animate-spin" aria-hidden="true" /> Sending…
-              </>
-            ) : (
-              <>
-                Send request <Send />
-              </>
-            )}
-          </Button>
+          {/* Folds into a paper plane while the request is on its way, flies off
+              when the API has it, and offers to try again if it did not. */}
+          <FoldSend
+            type="submit"
+            label="Send request"
+            pendingLabel="Sending"
+            successLabel="Sent"
+            retryLabel="Try again"
+            background="#6b5ce7"
+            color="#ffffff"
+            successColor="#ffffff"
+            errorColor="#ffffff"
+            width={188}
+            height={48}
+            radius={10}
+            disabled={!endpoint}
+            canSend={canSend}
+            onSend={deliver}
+            onSuccess={() => navigate('/thanks', { replace: true })}
+            onError={() => summary.current?.focus()}
+            className="justify-self-start text-[15px]"
+          />
         </form>
       </div>
     </div>
