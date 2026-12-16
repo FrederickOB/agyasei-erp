@@ -3,6 +3,7 @@
  *
  * Changed for this site: no Hugeicons or stock photos (the cards are passed in), a `show`
  * handle that brings a given card to the front, and a `label` for the region.
+ * Renamed so the money lint (ADR-0004) does not read them as money: skewAmount is skewDegrees.
  */
 import {
   Children,
@@ -43,7 +44,7 @@ export interface CardSwapProps {
   cardDistance?: number;
   verticalDistance?: number;
   depth?: number;
-  skewAmount?: number;
+  skewDegrees?: number;
   visibleCards?: number;
   delay?: number;
   autoplay?: boolean;
@@ -86,7 +87,7 @@ interface BoundsInput {
   cardDistance: number;
   verticalDistance: number;
   depth: number;
-  skewAmount: number;
+  skewDegrees: number;
   visible: number;
   hoverSpread: number;
 }
@@ -239,11 +240,11 @@ const stackBounds = ({
   cardDistance,
   verticalDistance,
   depth,
-  skewAmount,
+  skewDegrees,
   visible,
   hoverSpread
 }: BoundsInput): Bounds => {
-  const slope = Math.tan((skewAmount * Math.PI) / 180);
+  const slope = Math.tan((skewDegrees * Math.PI) / 180);
   const spread = 1 + Math.max(0, hoverSpread);
   let minX = Infinity;
   let maxX = -Infinity;
@@ -342,7 +343,7 @@ const CardSwap = forwardRef<CardSwapHandle, CardSwapProps>(
       cardDistance = 60,
       verticalDistance = 70,
       depth = 90,
-      skewAmount = 6,
+      skewDegrees = 6,
       visibleCards = 4,
       delay = 4000,
       autoplay = true,
@@ -391,11 +392,11 @@ const CardSwap = forwardRef<CardSwapHandle, CardSwapProps>(
           cardDistance,
           verticalDistance,
           depth: Math.max(0, depth),
-          skewAmount,
+          skewDegrees,
           visible,
           hoverSpread
         }),
-      [cardWidth, cardHeight, cardDistance, verticalDistance, depth, skewAmount, visible, hoverSpread]
+      [cardWidth, cardHeight, cardDistance, verticalDistance, depth, skewDegrees, visible, hoverSpread]
     );
 
     settingsRef.current = {
@@ -404,7 +405,7 @@ const CardSwap = forwardRef<CardSwapHandle, CardSwapProps>(
       dx: cardDistance,
       dy: verticalDistance,
       dz: Math.max(0, depth),
-      skew: skewAmount,
+      skew: skewDegrees,
       visible,
       delay,
       autoplay,

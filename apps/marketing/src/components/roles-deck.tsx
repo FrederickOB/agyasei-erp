@@ -36,7 +36,7 @@ export default function RolesDeck({
       cardDistance={30}
       verticalDistance={34}
       depth={70}
-      skewAmount={4}
+      skewDegrees={4}
       visibleCards={3}
       cardRadius={16}
       delay={5000}

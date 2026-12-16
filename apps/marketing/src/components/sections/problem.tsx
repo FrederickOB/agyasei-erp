@@ -55,7 +55,7 @@ export function ProblemSection() {
             itemStackDistance={20}
             itemScale={reduce ? 0 : 0.04}
             baseScale={0.88}
-            dimAmount={0.12}
+            dimLevel={0.12}
             holdDistance={48}
           >
             {PAINS.map((p, i) => (

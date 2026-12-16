@@ -3,6 +3,8 @@
  *
  * Changed for this site: the cards take the light theme's colours (no light-dark(), which
  * older Android browsers drop) and carry no fixed height or padding of their own.
+ * The *Amount props are renamed (dimLevel, blurPx, tiltDegrees, rotationDegrees) so the
+ * money lint (ADR-0004) does not read them as money.
  */
 import { Children, Fragment, isValidElement, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 
@@ -20,10 +22,10 @@ export interface ScrollStackProps {
   stackPosition?: number | string;
   itemScale?: number;
   baseScale?: number;
-  dimAmount?: number;
-  blurAmount?: number;
-  tiltAmount?: number;
-  rotationAmount?: number;
+  dimLevel?: number;
+  blurPx?: number;
+  tiltDegrees?: number;
+  rotationDegrees?: number;
   holdDistance?: number;
   smoothScroll?: boolean;
   snap?: boolean;
@@ -37,10 +39,10 @@ interface StackSettings {
   stackPosition: number | string;
   itemScale: number;
   baseScale: number;
-  dimAmount: number;
-  blurAmount: number;
-  tiltAmount: number;
-  rotationAmount: number;
+  dimLevel: number;
+  blurPx: number;
+  tiltDegrees: number;
+  rotationDegrees: number;
   holdDistance: number;
   smoothScroll: boolean;
   snap: boolean;
@@ -95,10 +97,10 @@ const ScrollStack = ({
   stackPosition = '15%',
   itemScale = 0.05,
   baseScale = 0.8,
-  dimAmount = 0.2,
-  blurAmount = 0,
-  tiltAmount = 0,
-  rotationAmount = 0,
+  dimLevel = 0.2,
+  blurPx = 0,
+  tiltDegrees = 0,
+  rotationDegrees = 0,
   holdDistance = 200,
   smoothScroll = true,
   snap = false,
@@ -119,10 +121,10 @@ const ScrollStack = ({
       stackPosition,
       itemScale,
       baseScale,
-      dimAmount,
-      blurAmount,
-      tiltAmount,
-      rotationAmount,
+      dimLevel,
+      blurPx,
+      tiltDegrees,
+      rotationDegrees,
       holdDistance,
       smoothScroll,
       snap,
@@ -216,16 +218,16 @@ const ScrollStack = ({
         lastCover = cover;
       }
 
-      const dimStep = Math.min(Math.max(settings.dimAmount, 0), 1);
+      const dimStep = Math.min(Math.max(settings.dimLevel, 0), 1);
       slots.forEach((slot, i) => {
         const card = slot.firstElementChild as HTMLElement | null;
         if (!card) return;
         const depth = at(depths, i);
         const lean = Math.min(depth, 1);
         const scale = Math.max(Math.min(settings.baseScale, 1), 1 - depth * settings.itemScale);
-        const tilt = -lean * settings.tiltAmount;
-        const turn = lean * settings.rotationAmount * (i % 2 ? -1 : 1);
-        const blur = depth * settings.blurAmount;
+        const tilt = -lean * settings.tiltDegrees;
+        const turn = lean * settings.rotationDegrees * (i % 2 ? -1 : 1);
+        const blur = depth * settings.blurPx;
         const dim = 1 - Math.pow(1 - dimStep, depth);
         const transform =
           depth < 0.0005
